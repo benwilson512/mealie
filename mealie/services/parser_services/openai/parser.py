@@ -138,7 +138,21 @@ class OpenAIParser(ABCIngredientParser):
 
         return substitutions
 
+    @staticmethod
+    def is_heading(openai_ing: OpenAIIngredient) -> bool:
+        """A section heading the model marked as one, and gave nothing an ingredient would have"""
+
+        return bool(
+            openai_ing.heading
+            and not (openai_ing.food or openai_ing.unit or openai_ing.quantity or openai_ing.substitutes)
+        )
+
     def _convert_ingredient(self, original_text: str, openai_ing: OpenAIIngredient) -> ParsedIngredient:
+        if self.is_heading(openai_ing):
+            # one line in, one line out: a heading stays the note it always was; only the import
+            # workflow turns it into a section title
+            openai_ing = OpenAIIngredient(note=original_text)
+
         food = IngredientFoodCreate(name=openai_ing.food) if openai_ing.food else None
         ingredient = RecipeIngredient(
             original_text=original_text,
@@ -227,7 +241,9 @@ class OpenAIParser(ABCIngredientParser):
         items = await self.parse([ingredient_string])
         return items[0]
 
-    async def parse(self, ingredients: list[str]) -> list[ParsedIngredient]:
+    async def parse_with_headings(self, ingredients: list[str]) -> list[tuple[ParsedIngredient, bool]]:
+        """`parse`, with whether each line is a section heading rather than an ingredient"""
+
         response = await self._parse(ingredients)
         if len(response.ingredients) != len(ingredients):
             raise ValueError(
@@ -236,6 +252,9 @@ class OpenAIParser(ABCIngredientParser):
             )
 
         return [
-            self._convert_ingredient(original_text, ing)
+            (self._convert_ingredient(original_text, ing), self.is_heading(ing))
             for original_text, ing in zip(ingredients, response.ingredients, strict=True)
         ]
+
+    async def parse(self, ingredients: list[str]) -> list[ParsedIngredient]:
+        return [parsed for parsed, _ in await self.parse_with_headings(ingredients)]
