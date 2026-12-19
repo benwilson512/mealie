@@ -6,6 +6,7 @@ from .steps import (
     BuildRecipeStep,
     CompileSourceStep,
     EnrichInstructionsStep,
+    ParseIngredientsStep,
     ResolveOrganizersStep,
     TranslateRecipeStep,
 )
@@ -20,12 +21,19 @@ DEFAULT_WORKFLOW_STEPS: list[WorkflowStep] = [
 
 ENRICHMENT_WORKFLOW_STEPS: list[WorkflowStep] = [
     TranslateRecipeStep(),
+    ParseIngredientsStep(),
     EnrichInstructionsStep(),
     ResolveOrganizersStep(),
 ]
 """
 The steps that refine an existing draft recipe, for recipes that were built without the workflow.
 The caller seeds `ctx.draft_recipe` instead of supplying source material to compile.
+"""
+
+PARSE_INGREDIENTS_WORKFLOW_STEPS: list[WorkflowStep] = [ParseIngredientsStep()]
+"""
+The steps for a scraped recipe that isn't enriched: only its ingredient lines are parsed. Recipes built
+by the AI strategy land here too, because cleaning flattens their ingredients back to text.
 """
 
 
