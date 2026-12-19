@@ -8,6 +8,7 @@ Safe to run at any time and to re-run; a run with nothing to do calls nothing.
 import sys
 import time
 
+import mealie.db.models._all_models  # noqa: F401 (every model, so the ORM's mappers can be configured)
 from mealie.core.root_logger import get_logger
 from mealie.db.db_setup import session_context
 from mealie.services.embeddings.client import EmbeddingsUnavailable, get_embedder
