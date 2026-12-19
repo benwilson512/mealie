@@ -26,7 +26,7 @@
       </v-btn>
     </div>
     <p class="text-caption mt-1">
-      {{ $t('recipe.import-with-ai-upload-files-hint') }}
+      {{ hint || $t('recipe.import-with-ai-upload-files-hint') }}
     </p>
     <ul v-if="documents.length" class="mt-2">
       <li v-for="(file, index) in documents" :key="index">
@@ -97,9 +97,11 @@ const IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".av
 const props = withDefaults(defineProps<{
   disabled?: boolean;
   imagesEnabled?: boolean;
+  hint?: string;
 }>(), {
   disabled: false,
   imagesEnabled: true,
+  hint: "",
 });
 
 const images = defineModel<(Blob | File)[]>({ default: () => [] });
