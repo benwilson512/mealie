@@ -30,6 +30,21 @@ The steps that refine an existing draft recipe, for recipes that were built with
 The caller seeds `ctx.draft_recipe` instead of supplying source material to compile.
 """
 
+AI_IMPORT_WORKFLOW_STEPS: list[WorkflowStep] = [
+    CompileSourceStep(),
+    BuildRecipeStep(),
+    TranslateRecipeStep(),
+    ParseIngredientsStep(),
+    EnrichInstructionsStep(),
+    ResolveOrganizersStep(),
+]
+"""
+`DEFAULT_WORKFLOW_STEPS` with the ingredient lines parsed, for the `/recipes/create/ai` route, so its
+recipes save with structured ingredients as URL imports do. Parsing comes after the build step, whose
+cleaning flattens ingredients to text, and after translation, so foods are named in the final language.
+`RecipeScraperOpenAI` keeps the default steps: the URL scraper parses whatever it returns.
+"""
+
 PARSE_INGREDIENTS_WORKFLOW_STEPS: list[WorkflowStep] = [ParseIngredientsStep()]
 """
 The steps for a scraped recipe that isn't enriched: only its ingredient lines are parsed. Recipes built

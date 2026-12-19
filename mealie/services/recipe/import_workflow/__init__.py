@@ -7,6 +7,7 @@ from .context import (
     WorkflowResult,
 )
 from .workflow import (
+    AI_IMPORT_WORKFLOW_STEPS,
     DEFAULT_WORKFLOW_STEPS,
     ENRICHMENT_WORKFLOW_STEPS,
     PARSE_INGREDIENTS_WORKFLOW_STEPS,
@@ -14,6 +15,7 @@ from .workflow import (
 )
 
 __all__ = [
+    "AI_IMPORT_WORKFLOW_STEPS",
     "DEFAULT_WORKFLOW_STEPS",
     "ENRICHMENT_WORKFLOW_STEPS",
     "PARSE_INGREDIENTS_WORKFLOW_STEPS",

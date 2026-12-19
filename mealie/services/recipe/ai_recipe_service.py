@@ -19,6 +19,7 @@ from .document_text_extraction import (
     extract_text_from_document,
 )
 from .import_workflow import (
+    AI_IMPORT_WORKFLOW_STEPS,
     RecipeImportWorkflow,
     WorkflowContext,
     WorkflowInput,
@@ -128,7 +129,7 @@ class AIRecipeService(RecipeService):
             on_progress=on_progress,
         )
 
-        result = await RecipeImportWorkflow().run(ctx)
+        result = await RecipeImportWorkflow(AI_IMPORT_WORKFLOW_STEPS).run(ctx)
         return await finalize_scraped_recipe(result.recipe, self.translator, on_progress=on_progress)
 
     def _document_read_error(self, filename: str, error: DocumentExtractionError | None = None) -> DocumentReadError:
