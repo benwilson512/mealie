@@ -12,6 +12,7 @@ export interface OpenAICompiledSource {
   image_url?: string | null;
 }
 export interface OpenAIIngredient {
+  heading?: boolean;
   quantity?: number | null;
   unit?: string | null;
   food?: string | null;

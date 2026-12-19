@@ -6,6 +6,13 @@ from ._base import OpenAIBase
 
 
 class OpenAIIngredient(OpenAIBase):
+    heading: bool = Field(
+        False,
+        description=(
+            "True when the line names a section of the ingredient list rather than an ingredient, "
+            "e.g. 'For the sauce' or 'Frosting'. Leave every other field empty when it is."
+        ),
+    )
     quantity: float | None = Field(
         0,
         description="The numerical quantity as a whole number or float. Convert fractions to decimals.",
