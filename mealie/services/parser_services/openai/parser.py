@@ -2,6 +2,7 @@ import json
 
 from rapidfuzz import fuzz
 
+from mealie.core.root_logger import get_logger
 from mealie.schema.openai.recipe_ingredient import OpenAIIngredient, OpenAIIngredients
 from mealie.schema.recipe.recipe_ingredient import (
     IngredientConfidence,
@@ -170,7 +171,13 @@ class OpenAIParser(ABCIngredientParser):
             )
 
         food_names = self._food_names()
-        if food_names and len(food_names) <= MAX_FOODS_IN_PROMPT:
+        if len(food_names) > MAX_FOODS_IN_PROMPT:
+            # Matching quietly gets worse without the list, so say so every time it happens.
+            get_logger().warning(
+                f"Foods list left out of the AI ingredient parser prompt: {len(food_names)} food names and "
+                f"aliases exceed MAX_FOODS_IN_PROMPT ({MAX_FOODS_IN_PROMPT}). Foods will match less often."
+            )
+        elif food_names:
             data_injections.append(
                 OpenAIDataInjection(
                     description=(

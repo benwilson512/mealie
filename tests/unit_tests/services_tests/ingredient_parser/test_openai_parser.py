@@ -479,6 +479,8 @@ def test_openai_parser_prompt_omits_foods_over_limit(
     from mealie.services.parser_services.openai import parser as parser_module
 
     monkeypatch.setattr(parser_module, "MAX_FOODS_IN_PROMPT", 1)
+    warnings: list[str] = []
+    monkeypatch.setattr(parser_module, "get_logger", lambda: MagicMock(warning=warnings.append))
     with session_context() as session:
         parser = cast(
             parser_module.OpenAIParser,
@@ -489,6 +491,7 @@ def test_openai_parser_prompt_omits_foods_over_limit(
 
     assert _food_injection(capture) is None
     assert any("units database" in i.description for i in capture.data_injections)
+    assert len(warnings) == 1 and "MAX_FOODS_IN_PROMPT" in warnings[0]
 
 
 def test_openai_parser_listed_food_name_matches(
