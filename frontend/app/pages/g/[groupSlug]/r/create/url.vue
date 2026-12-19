@@ -102,7 +102,7 @@ const { group } = useGroupSelf();
 const router = useRouter();
 const tags = useTagStore();
 
-// This is the one import path, so its options are fixed rather than offered. The page's own
+// Imports run on rails, so this page's options are fixed rather than offered. The page's own
 // tags and categories are always requested: with AI enrichment on, the server swaps them for
 // ones picked from the group's lists. The server parses the ingredients during the import, so
 // the recipe opens without the parse dialog, and not in edit mode.
