@@ -1,9 +1,13 @@
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from slugify import slugify
 
 from mealie.repos.repository_factory import AllRepositories
 from mealie.schema.recipe.recipe_organizers import CategoryOut, CategorySave, TagOut, TagSave, ToolOut, ToolSave
+
+if TYPE_CHECKING:
+    from mealie.services.scraper.source_snapshot import SourceSnapshot
 
 
 class NoContextException(Exception):
@@ -20,6 +24,15 @@ class ScrapedExtras:
         self._tags: list[str] = []
         self._categories: list[str] = []
         self._tools: list[str] = []
+
+        self.source_schema: dict[str, Any] | None = None
+        """The page's schema.org Recipe object, set by strategies that read one"""
+
+        self.source_text: str | None = None
+        """The text an AI strategy built the recipe from"""
+
+        self.snapshot: SourceSnapshot | None = None
+        """The record of the source, captured before the recipe is refined; written once the recipe has an id"""
 
     def set_tags(self, tags: list[str]) -> None:
         self._tags = tags

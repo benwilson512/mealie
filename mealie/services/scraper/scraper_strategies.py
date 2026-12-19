@@ -298,6 +298,11 @@ class RecipeScraperPackage(ABCScraperStrategy):
 
         extras = ScrapedExtras()
 
+        try:
+            extras.source_schema = scraped_data.schema.data
+        except Exception:
+            self.logger.error("Error reading the page's structured data for the source snapshot")
+
         extras.set_tags(try_get_default(scraped_data.keywords, "keywords", "", cleaner.clean_tags))
         extras.set_categories(try_get_default(scraped_data.category, "recipeCategory", "", cleaner.clean_categories))
         extras.set_tools(try_get_default(None, "tool", [], cleaner.clean_tools))
@@ -417,6 +422,8 @@ class RecipeScraperOpenAI(ABCScraperStrategy):
         result = await RecipeImportWorkflow().run(ctx)
 
         extras = ScrapedExtras()
+        if ctx.compiled_source:
+            extras.source_text = ctx.compiled_source.content
         if ctx.organizer_names:
             # normalized the same way as organizers read out of a page's structured data
             extras.set_tags(cleaner.clean_tags(ctx.organizer_names.tags))
@@ -514,7 +521,9 @@ class RecipeScraperOpenAITranscription(ABCScraperStrategy):
         )
 
         self.logger.info(f"Successfully extracted recipe from video: {video_data['title']}")
-        return recipe, ScrapedExtras()
+        extras = ScrapedExtras()
+        extras.source_text = "\n".join(message_parts)
+        return recipe, extras
 
 
 class RecipeScraperOpenGraph(ABCScraperStrategy):

@@ -17,6 +17,7 @@ from mealie.services.recipe.import_workflow import (
 from mealie.services.recipe.import_workflow.base import WorkflowStep
 from mealie.services.scraper import cleaner
 from mealie.services.scraper.scraped_extras import ScrapedExtras
+from mealie.services.scraper.source_snapshot import SourceSnapshot
 
 from .scraper_strategies import (
     ABCScraperStrategy,
@@ -149,12 +150,14 @@ class RecipeScraper:
             if result is None or result[0] is None:
                 continue
 
-            recipe_result, extras = result
+            recipe_result, extras = result[0], result[1] or ScrapedExtras()
             try:
                 recipe = cleaner.clean(recipe_result, self.translator)
             except Exception:
                 self.logger.exception(f"Failed to clean recipe data from {scraper.__class__.__name__}")
                 continue
+
+            extras.snapshot = self._capture_snapshot(ScraperClass, recipe, extras, url, resolved_url)
 
             if not ScraperClass.uses_ai and self._should_enrich():
                 await self._enrich(
@@ -180,6 +183,29 @@ class RecipeScraper:
             return recipe, extras
 
         return None, None
+
+    def _capture_snapshot(
+        self,
+        strategy: type[ABCScraperStrategy],
+        recipe: RecipeDraft,
+        extras: ScrapedExtras,
+        url: str,
+        resolved_url: str | None,
+    ) -> SourceSnapshot | None:
+        """Records the source as scraped, before any step refines the recipe in place"""
+
+        try:
+            return SourceSnapshot.capture(
+                strategy.__name__,
+                recipe,
+                url=url,
+                resolved_url=resolved_url,
+                schema_recipe=extras.source_schema,
+                source_text=extras.source_text,
+            )
+        except Exception:
+            self.logger.exception("Failed to capture the source snapshot, importing without one")
+            return None
 
     def _should_enrich(self) -> bool:
         group_id = self.repos.scoped_group_id
