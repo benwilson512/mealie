@@ -73,23 +73,26 @@ def mock_ai(
     return requested_schemas
 
 
-def schema_recipe(name: str, keywords: str = "") -> str:
+def schema_recipe(name: str, keywords: str = "", category: str = "") -> str:
     return json.dumps(
         {
             "@context": "https://schema.org",
             "@type": "Recipe",
             "name": name,
             "keywords": keywords,
+            "recipeCategory": category,
             "recipeIngredient": ["1 cup flour", "2 eggs"],
             "recipeInstructions": [{"@type": "HowToStep", "text": "Mix the flour and eggs."}],
         }
     )
 
 
-def import_recipe(api_client: TestClient, user: TestUser, data: str, include_tags: bool = False) -> dict:
+def import_recipe(
+    api_client: TestClient, user: TestUser, data: str, include_tags: bool = False, include_categories: bool = False
+) -> dict:
     response = api_client.post(
         api_routes.recipes_create_html_or_json,
-        json={"data": data, "include_tags": include_tags},
+        json={"data": data, "include_tags": include_tags, "include_categories": include_categories},
         headers=user.token,
     )
     assert response.status_code == 201
@@ -146,19 +149,79 @@ def test_ai_organizers_replace_the_pages_own(
     assert [tag["name"] for tag in recipe["tags"]] == [tag_name.title()]
 
 
+# a page whose keywords and categories are filled with tracking fields rather than anything about the recipe
+TRACKING_KEYWORDS = "contentId: 1a2b3c, sponsored: false, totalTime: 01:00:00"
+TRACKING_CATEGORIES = "pageType: recipe, section: food"
+
+
+def test_ai_organizers_replace_the_pages_categories(
+    api_client: TestClient, unique_user_fn_scoped: TestUser, monkeypatch: pytest.MonkeyPatch
+):
+    set_enrichment(unique_user_fn_scoped, enabled=True)
+    category_name = random_string()
+    mock_ai(monkeypatch, OpenAIOrganizers(categories=[category_name]))
+
+    data = schema_recipe(random_string(), keywords=TRACKING_KEYWORDS, category=TRACKING_CATEGORIES)
+    recipe = import_recipe(api_client, unique_user_fn_scoped, data, include_tags=True, include_categories=True)
+
+    assert recipe["tags"] == []
+    assert [category["name"] for category in recipe["recipeCategory"]] == [category_name.title()]
+
+
 @pytest.mark.parametrize("organizers", [None, OpenAIOrganizers()], ids=["no-response", "empty-lists"])
-def test_pages_organizers_are_kept_when_ai_returns_none(
+def test_pages_organizers_are_dropped_when_ai_assigns_none(
     api_client: TestClient,
-    unique_user: TestUser,
+    unique_user_fn_scoped: TestUser,
     monkeypatch: pytest.MonkeyPatch,
     organizers: OpenAIOrganizers | None,
 ):
-    set_enrichment(unique_user, enabled=True)
-    mock_ai(monkeypatch, organizers=organizers)
+    set_enrichment(unique_user_fn_scoped, enabled=True)
+    requested_schemas = mock_ai(monkeypatch, organizers=organizers)
 
-    recipe = import_recipe(api_client, unique_user, schema_recipe(random_string(), keywords="page-tag"), True)
+    data = schema_recipe(random_string(), keywords=TRACKING_KEYWORDS, category=TRACKING_CATEGORIES)
+    recipe = import_recipe(api_client, unique_user_fn_scoped, data, include_tags=True, include_categories=True)
 
+    assert "OpenAIOrganizers" in requested_schemas
+    assert recipe["tags"] == []
+    assert recipe["recipeCategory"] == []
+    # nothing from the page was created for the group either
+    assert unique_user_fn_scoped.repos.tags.get_all() == []
+    assert unique_user_fn_scoped.repos.categories.get_all() == []
+
+
+def test_pages_organizers_are_dropped_when_enrichment_fails(
+    api_client: TestClient, unique_user_fn_scoped: TestUser, monkeypatch: pytest.MonkeyPatch
+):
+    set_enrichment(unique_user_fn_scoped, enabled=True)
+    mock_ai(monkeypatch)
+
+    async def fail(*_, **__):
+        raise RuntimeError("enrichment failed")
+
+    monkeypatch.setattr(RecipeImportWorkflow, "run", fail)
+
+    data = schema_recipe(random_string(), keywords=TRACKING_KEYWORDS, category=TRACKING_CATEGORIES)
+    recipe = import_recipe(api_client, unique_user_fn_scoped, data, include_tags=True, include_categories=True)
+
+    assert len(recipe["recipeIngredient"]) == 2
+    assert recipe["tags"] == []
+    assert recipe["recipeCategory"] == []
+
+
+@pytest.mark.parametrize("with_provider", [True, False])
+def test_pages_organizers_are_kept_without_ai_organizers(
+    api_client: TestClient, unique_user_fn_scoped: TestUser, monkeypatch: pytest.MonkeyPatch, with_provider: bool
+):
+    # without enrichment the provider is never asked for organizers, so the page's are all there is
+    set_enrichment(unique_user_fn_scoped, enabled=False, with_provider=with_provider)
+    requested_schemas = mock_ai(monkeypatch)
+
+    data = schema_recipe(random_string(), keywords="page-tag", category="page-category")
+    recipe = import_recipe(api_client, unique_user_fn_scoped, data, include_tags=True, include_categories=True)
+
+    assert "OpenAIOrganizers" not in requested_schemas
     assert [tag["name"] for tag in recipe["tags"]] == ["Page-Tag"]
+    assert [category["name"] for category in recipe["recipeCategory"]] == ["Page-Category"]
 
 
 def test_failed_enrichment_keeps_the_scraped_recipe(
