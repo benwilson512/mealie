@@ -12,6 +12,7 @@ from pydantic import PlainSerializer, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from mealie.core.settings.branding import Branding
+from mealie.core.settings.embeddings import EmbeddingsSettings
 from mealie.core.settings.themes import Theme
 
 from .db_providers import AbstractDBProvider, db_provider_factory
@@ -137,7 +138,7 @@ class AppLoggingSettings(BaseSettings):
     """corresponds to standard Python log levels"""
 
 
-class AppSettings(AppLoggingSettings):
+class AppSettings(AppLoggingSettings, EmbeddingsSettings):
     theme: Theme = Theme()
     branding: Branding = Branding()
 

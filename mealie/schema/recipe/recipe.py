@@ -401,6 +401,16 @@ class RecipeOut(RecipeSummary):
     def filter_search_query(
         cls, db_model, query: Select, session: Session, search_type: SearchType, search: str, search_list: list[str]
     ) -> Select:
+        keyword_query = cls.filter_keyword_search_query(db_model, query, session, search_type, search, search_list)
+        # Fork: search by meaning when an embeddings service is configured (mealie/services/embeddings)
+        from mealie.services.embeddings.search import search_recipes
+
+        return search_recipes(session, query, keyword_query, search)
+
+    @classmethod
+    def filter_keyword_search_query(
+        cls, db_model, query: Select, session: Session, search_type: SearchType, search: str, search_list: list[str]
+    ) -> Select:
         """
         1. token search looks for any individual exact hit in name, description, and ingredients
         2. fuzzy search looks for trigram hits in name, description, and ingredients
