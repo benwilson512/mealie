@@ -186,13 +186,14 @@ class NLPParser(ABCIngredientParser):
         lose the "2 cups" in "1 cup stock or 2 cups broth". Converting between the two is out of
         scope. An alternative whose food matches nothing in the database falls back to text for
         the same reason the AI parser does -- the column holds a food id, and one that resolves
-        to nothing is dropped on save.
+        to nothing is dropped on save. As there, only an exact match of a food's name, plural name or
+        alias links; a near miss like "tamari" for "tamarind" is a different food and stays text.
         """
 
         substitutions: list[RecipeIngredientSubstitution] = []
         for extra in extra_ingredients:
             if extra.food and not extra.quantity and not extra.unit and not extra.note:
-                if food_match := self.data_matcher.find_food_match(extra.food):
+                if food_match := self.data_matcher.find_food_match(extra.food, fuzzy=False):
                     substitutions.append(RecipeIngredientSubstitution(substitute_food_id=food_match.id))
                     continue
 

@@ -9,6 +9,7 @@ from pydantic import UUID4
 
 from mealie.db.db_setup import session_context
 from mealie.lang.providers import get_locale_provider
+from mealie.repos.repository_factory import AllRepositories
 from mealie.schema.openai.recipe_ingredient import OpenAIIngredient, OpenAIIngredients
 from mealie.schema.recipe.recipe import RecipeDraft
 from mealie.schema.recipe.recipe_ingredient import (
@@ -229,6 +230,43 @@ def test_openai_parser_substitutes(
         (onion.id, None),
         (aliased.id, None),
         (None, unknown),
+    ]
+
+
+def test_openai_parser_substitutes_match_exactly(
+    unique_local_group_id: UUID4,
+    unique_db: AllRepositories,
+    parsed_ingredient_data: tuple[list[IngredientFoodOut], list[IngredientUnitOut]],
+):
+    """
+    A substitute links to a food only when it names that food exactly, by name, plural name or
+    alias. A near miss stays a note: "tamari" is close enough to "tamarind" to fuzzy match, but
+    it is a different ingredient, and a wrong link is worse than none.
+    """
+
+    foods, _ = parsed_ingredient_data
+    plural = next(food for food in foods if food.name == "PluralFoodTest")
+    aliased = next(food for food in foods if food.name == "IHaveAnAlias")
+    tamarind = unique_db.ingredient_foods.create(IngredientFoodSave(name="tamarind", group_id=unique_local_group_id))
+
+    with session_context() as session:
+        from mealie.services.parser_services.openai.parser import OpenAIParser
+
+        parser = cast(
+            OpenAIParser, get_parser(RegisteredParser.openai, unique_local_group_id, session, get_locale_provider())
+        )
+
+        substitutions = parser._convert_substitutes(
+            ["tamari", "Tamarind", "myfoodisplural", "thisismyalias", "onion"],
+            IngredientFoodCreate(name="onion"),
+        )
+
+    # "onion" resolves back to the ingredient's own food and is dropped
+    assert [(sub.substitute_food_id, sub.note) for sub in substitutions] == [
+        (None, "tamari"),
+        (tamarind.id, None),
+        (plural.id, None),
+        (aliased.id, None),
     ]
 
 
