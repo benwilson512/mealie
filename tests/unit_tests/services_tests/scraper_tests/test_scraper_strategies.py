@@ -293,3 +293,48 @@ def test_schema_tools_are_kept(tool: Any, expected: list[str]) -> None:
     _, extras = strategy.clean_scraper(scraped_data, "https://example.com")
 
     assert extras._tools == expected
+
+
+# theplantbasedschool.com has a site-specific scraper that reads its steps from the page's markup
+SITE_SCRAPER_URL = "https://theplantbasedschool.com/flat-recipe/"
+
+
+def package_strategy(url: str, html: str) -> RecipeScraperPackage:
+    return RecipeScraperPackage(url, get_locale_provider(), repos=None, raw_html=html)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_site_scraper_without_steps_falls_back_to_the_structured_data():
+    """A JSON-LD-only document has none of the markup a site scraper reads, so it found no steps"""
+
+    html = RecipeScraperPackage.ld_json_to_html(json.dumps(FLAT_RECIPE))
+    assert scrape_html(html, org_url=SITE_SCRAPER_URL, supported_only=False).instructions() == ""
+
+    recipe, _ = await package_strategy(SITE_SCRAPER_URL, html).parse()
+
+    assert [step.text for step in recipe.recipe_instructions] == ["Dice the onion.", "Brown the beef."]
+    assert [i.note for i in recipe.recipe_ingredient] == ["1 onion"]
+
+
+@pytest.mark.asyncio
+async def test_site_scraper_with_fewer_ingredients_falls_back_to_the_structured_data(monkeypatch):
+    html = RecipeScraperPackage.ld_json_to_html(json.dumps(SECTIONED_RECIPE))
+    site_scraper = type(scrape_html(html, org_url=SITE_SCRAPER_URL, supported_only=False))
+    monkeypatch.setattr(site_scraper, "instructions", lambda self: "Dice the onion.\nBrown the beef.")
+    monkeypatch.setattr(site_scraper, "ingredients", lambda self: ["1 onion"])
+
+    recipe, _ = await package_strategy(SITE_SCRAPER_URL, html).parse()
+
+    assert [i.note for i in recipe.recipe_ingredient] == ["1 onion", "1 lb beef"]
+
+
+@pytest.mark.asyncio
+async def test_site_scraper_is_kept_when_it_finds_everything(monkeypatch):
+    html = RecipeScraperPackage.ld_json_to_html(json.dumps(FLAT_RECIPE))
+    site_scraper = type(scrape_html(html, org_url=SITE_SCRAPER_URL, supported_only=False))
+    monkeypatch.setattr(site_scraper, "instructions", lambda self: "Dice the onion finely.\nBrown the beef.")
+
+    scraped = await package_strategy(SITE_SCRAPER_URL, html).scrape_url()
+
+    assert type(scraped) is site_scraper
+    assert scraped.instructions() == "Dice the onion finely.\nBrown the beef."

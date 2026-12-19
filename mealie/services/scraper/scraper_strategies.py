@@ -333,6 +333,46 @@ class RecipeScraperPackage(ABCScraperStrategy):
 
         return recipe, extras
 
+    def fall_back_to_schema(self, scraper: Any, html: str, url: str) -> Any:
+        """Swap a site-specific scraper for the schema.org one when the page's structured data has more.
+
+        A site scraper reads the recipe off the page's own markup. When that markup is missing or has
+        changed, it can return no steps, or fewer ingredients, without raising, so nothing else falls
+        back. The html-or-json route always hits this for a supported site: its document holds only
+        the JSON-LD, which the schema scraper reads in full.
+        """
+        from recipe_scrapers import SchemaScraperFactory
+
+        if isinstance(scraper, SchemaScraperFactory.SchemaScraper):
+            return scraper
+
+        def count(func: Callable[[], Any]) -> int:
+            try:
+                value = func()
+            except Exception:
+                return 0
+            if isinstance(value, str):
+                return len([line for line in value.splitlines() if line.strip()])
+            return len(value or [])
+
+        try:
+            has_schema = bool(scraper.schema.data)
+        except Exception:
+            has_schema = False
+        if not has_schema:
+            return scraper
+
+        site_steps, schema_steps = count(scraper.instructions), count(scraper.schema.instructions)
+        site_ingredients, schema_ingredients = count(scraper.ingredients), count(scraper.schema.ingredients)
+        if (site_steps or not schema_steps) and site_ingredients >= schema_ingredients:
+            return scraper
+
+        self.logger.info(
+            f"{type(scraper).__name__} found {site_steps} steps and {site_ingredients} ingredients, the page's "
+            f"structured data {schema_steps} and {schema_ingredients}; using the structured data for {url}"
+        )
+        return SchemaScraperFactory.generate(html=html, url=url)
+
     async def scrape_url(self) -> SchemaScraperFactory.SchemaScraper | Any | None:
         from recipe_scrapers import NoSchemaFoundInWildMode, scrape_html
 
@@ -347,6 +387,8 @@ class RecipeScraperPackage(ABCScraperStrategy):
 
         except ConnectionError as e:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, {"details": "CONNECTION_ERROR"}) from e
+
+        scraped_schema = self.fall_back_to_schema(scraped_schema, recipe_html, self.url or "https://example.com")
 
         # Check to see if the recipe is valid
         try:
