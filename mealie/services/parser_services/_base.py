@@ -161,6 +161,12 @@ class ABCIngredientParser(ABC):
 
         return 70
 
+    @property
+    def fuzzy_food_match(self) -> bool:
+        """Whether a parsed food may resolve to an existing food by fuzzy match, not only exactly"""
+
+        return True
+
     @abstractmethod
     async def parse_one(self, ingredient_string: str) -> ParsedIngredient: ...
 
@@ -171,7 +177,9 @@ class ABCIngredientParser(ABC):
         # Matching replaces the food with the database object, so keep the parsed name
         parsed_food_name = ingredient.ingredient.food.name if ingredient.ingredient.food else ""
 
-        if ingredient.ingredient.food and (food_match := self.data_matcher.find_food_match(ingredient.ingredient.food)):
+        if ingredient.ingredient.food and (
+            food_match := self.data_matcher.find_food_match(ingredient.ingredient.food, fuzzy=self.fuzzy_food_match)
+        ):
             ingredient.ingredient.food = food_match
 
         if ingredient.ingredient.unit and (unit_match := self.data_matcher.find_unit_match(ingredient.ingredient.unit)):
@@ -188,7 +196,7 @@ class ABCIngredientParser(ABC):
                 # e.g. "white wine" split into "white" + "wine": only an exact match may replace "wine"
                 food_match = self.data_matcher.foods_by_alias.get(IngredientFoodModel.normalize(whole_food_name))
             else:
-                food_match = self.data_matcher.find_food_match(whole_food_name)
+                food_match = self.data_matcher.find_food_match(whole_food_name, fuzzy=self.fuzzy_food_match)
 
             if food_match:
                 ingredient.ingredient.food = food_match

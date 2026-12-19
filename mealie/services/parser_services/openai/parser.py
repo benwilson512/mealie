@@ -24,6 +24,17 @@ MAX_FOODS_IN_PROMPT = 5000
 
 
 class OpenAIParser(ABCIngredientParser):
+    @property
+    def fuzzy_food_match(self) -> bool:
+        """
+        The model sees the foods list and answers with a listed name when the line means that food,
+        or the food as written when it means another. A fuzzy match after that can only overrule its
+        answer ("tamari" became "tamarind"), so only an exact name, plural name or alias match links,
+        and anything else becomes a new food.
+        """
+
+        return False
+
     def _calculate_qty_conf(self, original_text: str, parsed_qty: float | None) -> float:
         """Compares the extracted quantity to a brute-force parsed quantity."""
 
@@ -110,7 +121,7 @@ class OpenAIParser(ABCIngredientParser):
         "tamari" into "tamarind", and a link to the wrong food is worse than the note.
         """
 
-        ingredient_food = self.data_matcher.find_food_match(food) if food else None
+        ingredient_food = self.data_matcher.find_food_match(food, fuzzy=self.fuzzy_food_match) if food else None
 
         substitutions: list[RecipeIngredientSubstitution] = []
         for substitute in substitutes:

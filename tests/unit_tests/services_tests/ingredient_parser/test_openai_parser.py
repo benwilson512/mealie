@@ -566,3 +566,49 @@ def test_openai_parser_listed_food_name_matches(
     assert parsed[0].ingredient.food.id == green_onion.id
     assert isinstance(parsed[1].ingredient.food, IngredientFoodOut)
     assert parsed[1].ingredient.food.id == aliased.id
+
+
+def test_openai_parser_food_matches_exactly(
+    unique_local_group_id: UUID4,
+    unique_db: AllRepositories,
+    parsed_ingredient_data: tuple[list[IngredientFoodOut], list[IngredientUnitOut]],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """
+    The model's food resolves to an existing food only on an exact name, plural name or alias
+    match. "tamari" is close enough to "tamarind" to fuzzy match, but the model answered with a
+    food that isn't in the list, so it stays a new food rather than being turned into another one.
+    """
+
+    foods, _ = parsed_ingredient_data
+    plural = next(food for food in foods if food.name == "PluralFoodTest")
+    aliased = next(food for food in foods if food.name == "IHaveAnAlias")
+    tamarind = unique_db.ingredient_foods.create(IngredientFoodSave(name="tamarind", group_id=unique_local_group_id))
+
+    async def mock_get_response(self, prompt: str, message: str, *args, **kwargs) -> OpenAIIngredients | None:
+        return OpenAIIngredients(
+            ingredients=[
+                OpenAIIngredient(quantity=2, unit=None, food=food, note=None)
+                for food in ["tamari", "Tamarind", "myfoodisplural", "thisismyalias"]
+            ]
+        )
+
+    monkeypatch.setattr(OpenAIService, "get_response", mock_get_response)
+
+    def mock_openai_init(self, repos):
+        self.repos = repos
+
+    monkeypatch.setattr(OpenAIService, "__init__", mock_openai_init)
+
+    with session_context() as session:
+        parser = get_parser(RegisteredParser.openai, unique_local_group_id, session, get_locale_provider())
+        parsed = asyncio.run(parser.parse(["2 tbsp tamari", "2 tamarind", "2 myfoodisplural", "2 thisismyalias"]))
+
+    new_food = parsed[0].ingredient.food
+    assert new_food is not None and not isinstance(new_food, IngredientFoodOut)
+    assert new_food.name == "tamari"
+    assert [p.ingredient.food.id for p in parsed[1:] if isinstance(p.ingredient.food, IngredientFoodOut)] == [
+        tamarind.id,
+        plural.id,
+        aliased.id,
+    ]
