@@ -204,9 +204,16 @@ class RecipeScraper:
         """
         Runs the import workflow's enrichment steps (or `steps`) over a scraped recipe.
 
-        The recipe is refined in place. Organizers are reported back through `extras`, replacing
-        any the page declared, so the caller applies them the same way as with every other strategy.
+        The recipe is refined in place. When `resolve_organizers` is set, the provider's tags and
+        categories are reported back through `extras` in place of the page's own, so the caller applies
+        them the same way as with every other strategy. The page's are dropped even when the provider
+        assigns none or the step fails: pages often fill their keywords with tracking and SEO fields
+        that would otherwise become tags and categories for the whole group.
         """
+
+        if resolve_organizers:
+            extras.set_tags([])
+            extras.set_categories([])
 
         ctx = WorkflowContext(
             input=WorkflowInput(url=url),
@@ -229,7 +236,5 @@ class RecipeScraper:
         if not ctx.organizer_names:
             return
 
-        if tags := cleaner.clean_tags(ctx.organizer_names.tags):
-            extras.set_tags(tags)
-        if categories := cleaner.clean_categories(ctx.organizer_names.categories):
-            extras.set_categories(categories)
+        extras.set_tags(cleaner.clean_tags(ctx.organizer_names.tags))
+        extras.set_categories(cleaner.clean_categories(ctx.organizer_names.categories))
