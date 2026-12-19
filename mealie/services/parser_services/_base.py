@@ -17,6 +17,21 @@ from mealie.schema.recipe.recipe_ingredient import (
 from mealie.schema.response.pagination import PaginationQuery
 from mealie.services.matching import find_match
 
+# Many recipes write "t" for teaspoon and "T" for tablespoon. Unit matching ignores case, so a bare
+# letter has to be resolved by its case before the lookup, or both would land on the same unit.
+# Each letter maps to the names tried in order: the full name first, then the usual abbreviation.
+UNIT_LETTERS: dict[str, tuple[str, ...]] = {
+    "t": ("teaspoon", "tsp"),
+    "T": ("tablespoon", "tbsp"),
+}
+
+
+def expand_unit_letter(unit_name: str) -> str:
+    """Returns the full unit name for a bare "t" or "T" (with or without a period), else the name unchanged."""
+
+    names = UNIT_LETTERS.get(unit_name.strip().removesuffix("."))
+    return names[0] if names else unit_name
+
 
 class DataMatcher:
     def __init__(
@@ -124,6 +139,13 @@ class DataMatcher:
             return unit
 
         unit_name = unit if isinstance(unit, str) else unit.name
+        if letter_names := UNIT_LETTERS.get(unit_name.strip().removesuffix(".")):
+            # Exact matches only: "teaspoon" is close enough to "tablespoon" to fuzzy match.
+            for name in letter_names:
+                if letter_match := self.units_by_alias.get(IngredientUnitModel.normalize(name)):
+                    return letter_match
+            return None
+
         match_value = IngredientUnitModel.normalize(unit_name)
         return self.find_match(
             match_value,
@@ -184,6 +206,9 @@ class ABCIngredientParser(ABC):
 
         if ingredient.ingredient.unit and (unit_match := self.data_matcher.find_unit_match(ingredient.ingredient.unit)):
             ingredient.ingredient.unit = unit_match
+        elif ingredient.ingredient.unit:
+            # an unmatched "t" or "T" is created under its full name, never as the letter
+            ingredient.ingredient.unit.name = expand_unit_letter(ingredient.ingredient.unit.name)
 
         # Parser might have wrongly split a food into a unit and food.
         food_is_matched = bool(ingredient.ingredient.food and ingredient.ingredient.food.id)
@@ -201,6 +226,13 @@ class ABCIngredientParser(ABC):
             if food_match:
                 ingredient.ingredient.food = food_match
                 ingredient.ingredient.unit = None
+
+        # A single letter that matches no unit is too ambiguous to become one ("c" could be a cup or
+        # Celsius), so it stays in the note instead, where nothing will create it as a unit.
+        unit = ingredient.ingredient.unit
+        if unit and not unit.id and len(unit.name.strip().removesuffix(".")) == 1:
+            ingredient.ingredient.note = " ".join(filter(None, [unit.name.strip(), ingredient.ingredient.note]))
+            ingredient.ingredient.unit = None
 
         # Make sure empty foods/units are set to None
         if ingredient.ingredient.food and not ingredient.ingredient.food.name:

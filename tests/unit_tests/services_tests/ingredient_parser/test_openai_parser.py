@@ -612,3 +612,130 @@ def test_openai_parser_food_matches_exactly(
         plural.id,
         aliased.id,
     ]
+
+
+def _mock_openai(monkeypatch: pytest.MonkeyPatch, ingredients: list[OpenAIIngredient]) -> None:
+    async def mock_get_response(self, prompt: str, message: str, *args, **kwargs) -> OpenAIIngredients | None:
+        return OpenAIIngredients(ingredients=ingredients)
+
+    def mock_openai_init(self, repos):
+        self.repos = repos
+
+    monkeypatch.setattr(OpenAIService, "get_response", mock_get_response)
+    monkeypatch.setattr(OpenAIService, "__init__", mock_openai_init)
+
+
+@pytest.mark.parametrize(
+    "unit_name,expected",
+    [
+        pytest.param("t", "Teaspoon", id="lowercase_t"),
+        pytest.param("t.", "Teaspoon", id="lowercase_t_period"),
+        pytest.param(" t ", "Teaspoon", id="lowercase_t_padded"),
+        pytest.param("T", "Tablespoon", id="uppercase_t"),
+        pytest.param("T.", "Tablespoon", id="uppercase_t_period"),
+        pytest.param("tsp", "Teaspoon", id="tsp_unchanged"),
+        pytest.param("TBSP", "Tablespoon", id="tbsp_unchanged"),
+    ],
+)
+def test_unit_letter_matches_by_case(
+    unique_local_group_id: UUID4,
+    parsed_ingredient_data: tuple[list[IngredientFoodOut], list[IngredientUnitOut]],
+    unit_name: str,
+    expected: str,
+):
+    """
+    Recipes that write "t" for teaspoon and "T" for tablespoon: the bare letter resolves by its
+    case, even though every other unit lookup ignores case.
+    """
+
+    # the fixture's padding "units" are foods; keep the units, and give the spoons their abbreviations
+    abbreviations = {"Teaspoon": "tsp", "Tablespoon": "tbsp"}
+    units = [
+        unit.model_copy(update={"abbreviation": abbreviations.get(unit.name, unit.abbreviation)})
+        for unit in parsed_ingredient_data[1]
+        if isinstance(unit, IngredientUnitOut)
+    ]
+    by_name = {unit.name: unit for unit in units}
+
+    with session_context() as session:
+        parser = get_parser(RegisteredParser.openai, unique_local_group_id, session, get_locale_provider())
+        parser.data_matcher._units_by_id = {unit.id: unit for unit in units}
+
+        match = parser.data_matcher.find_unit_match(unit_name)
+
+    assert match is not None and match.id == by_name[expected].id
+
+
+def test_unit_letter_never_fuzzy_matches_the_other_spoon(
+    unique_local_group_id: UUID4,
+    parsed_ingredient_data: tuple[list[IngredientFoodOut], list[IngredientUnitOut]],
+):
+    """With no teaspoon unit, "t" matches nothing rather than fuzzy matching "tablespoon"."""
+
+    _, units = parsed_ingredient_data
+    tablespoon = next(unit for unit in units if unit.name == "Tablespoon")
+
+    with session_context() as session:
+        parser = get_parser(RegisteredParser.openai, unique_local_group_id, session, get_locale_provider())
+        parser.data_matcher._units_by_id = {tablespoon.id: tablespoon}
+
+        assert parser.data_matcher.find_unit_match("t") is None
+        assert parser.data_matcher.find_unit_match(IngredientUnitCreate(name="t")) is None
+        assert parser.data_matcher.find_unit_match("T") == tablespoon
+
+
+def test_openai_parser_unit_letters(
+    unique_local_group_id: UUID4,
+    parsed_ingredient_data: tuple[list[IngredientFoodOut], list[IngredientUnitOut]],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """
+    A "t" or "T" the model returns as the unit links to teaspoon or tablespoon, and any other
+    single letter that matches no unit stays in the note instead of becoming a new unit.
+    """
+
+    _, units = parsed_ingredient_data
+    teaspoon = next(unit for unit in units if unit.name == "Teaspoon")
+    tablespoon = next(unit for unit in units if unit.name == "Tablespoon")
+
+    _mock_openai(
+        monkeypatch,
+        [
+            OpenAIIngredient(quantity=2, unit="t", food="salt", note=None),
+            OpenAIIngredient(quantity=1, unit="T", food="butter", note="softened"),
+            OpenAIIngredient(quantity=3, unit="x", food="flour", note="sifted"),
+        ],
+    )
+
+    with session_context() as session:
+        parser = get_parser(RegisteredParser.openai, unique_local_group_id, session, get_locale_provider())
+        parsed = asyncio.run(parser.parse(["2 t salt", "1 T butter, softened", "3 x flour, sifted"]))
+
+    salt, butter, flour = (p.ingredient for p in parsed)
+    assert isinstance(salt.unit, IngredientUnitOut) and salt.unit.id == teaspoon.id
+    assert isinstance(butter.unit, IngredientUnitOut) and butter.unit.id == tablespoon.id
+    assert butter.note == "softened"
+    assert flour.unit is None
+    assert flour.note == "x sifted"
+
+
+def test_openai_parser_unmatched_unit_letter_gets_full_name(
+    unique_local_group_id: UUID4,
+    parsed_ingredient_data: tuple[list[IngredientFoodOut], list[IngredientUnitOut]],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """When no teaspoon unit exists, "t" comes back as a new unit named "teaspoon", not "t"."""
+
+    _, units = parsed_ingredient_data
+    tablespoon = next(unit for unit in units if unit.name == "Tablespoon")
+
+    _mock_openai(monkeypatch, [OpenAIIngredient(quantity=2, unit="t", food="salt", note=None)])
+
+    with session_context() as session:
+        parser = get_parser(RegisteredParser.openai, unique_local_group_id, session, get_locale_provider())
+        parser.data_matcher._units_by_id = {tablespoon.id: tablespoon}
+        parsed = asyncio.run(parser.parse(["2 t salt"]))
+
+    unit = parsed[0].ingredient.unit
+    assert unit is not None and unit.id is None
+    assert unit.name == "teaspoon"
