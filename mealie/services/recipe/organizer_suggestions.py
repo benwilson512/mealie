@@ -9,6 +9,7 @@ from slugify import slugify
 from mealie.core.root_logger import get_logger
 from mealie.lang.providers import Translator
 from mealie.repos.repository_factory import AllRepositories
+from mealie.schema.openai.compiled_source import OpenAICompiledSource
 from mealie.schema.recipe.recipe import RecipeDraft, RecipeOut
 from mealie.schema.recipe.recipe_ingredient import RecipeIngredient
 from mealie.schema.recipe.recipe_organizer_suggestions import (
@@ -21,16 +22,19 @@ from mealie.services.openai import OpenAINotEnabledException, OpenAIService
 from mealie.services.recipe.import_workflow import WorkflowContext, WorkflowInput, WorkflowOptions
 from mealie.services.recipe.import_workflow.steps import ResolveOrganizersStep
 from mealie.services.recipe.organizer_resolver import OrganizerResolver
+from mealie.services.scraper import cleaner
 from mealie.services.scraper.source_snapshot import read_snapshot
 
 
-def _draft_from_snapshot(recipe: RecipeOut) -> RecipeDraft | None:
+def _from_snapshot(recipe: RecipeOut) -> tuple[RecipeDraft, str | None] | None:
+    """The recipe as scraped, and the text an AI strategy built it from, if it was"""
+
     try:
         snapshot = read_snapshot(recipe.id)
         if snapshot is None:
             return None
 
-        return RecipeDraft.model_validate(snapshot.scraped_recipe)
+        return RecipeDraft.model_validate(snapshot.scraped_recipe), snapshot.source_text
     except Exception:
         get_logger().exception(f"Unreadable source snapshot for recipe {recipe.id}, using the saved recipe")
         return None
@@ -56,11 +60,11 @@ async def suggest_organizers(repos: AllRepositories, translator: Translator, rec
     if not (settings and settings.ai_enabled):
         raise OpenAINotEnabledException("No default provider set")
 
-    source = SuggestionSource.snapshot
-    draft = _draft_from_snapshot(recipe)
-    if draft is None:
-        source = SuggestionSource.recipe
-        draft = _draft_from_recipe(recipe)
+    source, source_text = SuggestionSource.snapshot, None
+    if (from_snapshot := _from_snapshot(recipe)) is not None:
+        draft, source_text = from_snapshot
+    else:
+        source, draft = SuggestionSource.recipe, _draft_from_recipe(recipe)
 
     ctx = WorkflowContext(
         input=WorkflowInput(url=recipe.org_url),
@@ -69,6 +73,8 @@ async def suggest_organizers(repos: AllRepositories, translator: Translator, rec
         translator=translator,
         ai=OpenAIService(repos),
         draft_recipe=draft,
+        # an AI-built recipe was tagged from the page it was built from, as the step prefers
+        compiled_source=OpenAICompiledSource(contains_recipe=True, content=source_text) if source_text else None,
     )
     await ResolveOrganizersStep().run(ctx)
 
@@ -90,7 +96,9 @@ async def suggest_organizers(repos: AllRepositories, translator: Translator, rec
             result.append(OrganizerSuggestion(name=name, existing=existing))
         return result
 
-    suggestions.tags = suggest(ctx.organizer_names.tags, resolver.resolve_tags)
-    suggestions.categories = suggest(ctx.organizer_names.categories, resolver.resolve_categories)
+    # normalized as an import normalizes them before creating any
+    suggestions.tags = suggest(cleaner.clean_tags(ctx.organizer_names.tags), resolver.resolve_tags)
+    categories = cleaner.clean_categories(ctx.organizer_names.categories)
+    suggestions.categories = suggest(categories, resolver.resolve_categories)
     suggestions.tools = suggest(ctx.organizer_names.tools, resolver.resolve_tools)
     return suggestions

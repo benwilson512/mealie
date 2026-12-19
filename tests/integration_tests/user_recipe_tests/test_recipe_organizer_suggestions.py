@@ -3,11 +3,16 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+import mealie.services.scraper.recipe_scraper as recipe_scraper_module
+from mealie.core import exceptions
+from mealie.schema.openai.compiled_source import OpenAICompiledSource
 from mealie.schema.openai.organizers import OpenAIOrganizers
+from mealie.schema.openai.recipe import OpenAIRecipe, OpenAIRecipeIngredient, OpenAIRecipeInstruction
 from mealie.schema.openai.recipe_ingredient import OpenAIIngredient, OpenAIIngredients
 from mealie.schema.recipe.recipe_organizers import TagSave
 from mealie.services.openai import OpenAIService
 from mealie.services.recipe.recipe_data_service import RecipeDataService
+from mealie.services.scraper.scraper_strategies import RecipeScraperOpenAI
 from mealie.services.scraper.source_snapshot import snapshot_path
 from tests.integration_tests.user_recipe_tests.test_recipe_create_enriched import import_recipe, set_enrichment
 from tests.utils.factories import random_string
@@ -67,19 +72,20 @@ def test_suggestions_change_nothing(api_client: TestClient, unique_user_fn_scope
     assert recipe["tags"] == []
 
     messages = mock_ai(
-        monkeypatch, OpenAIOrganizers(tags=["baking", "Weeknight", "Baking"], categories=["Bread"], tools=[])
+        monkeypatch,
+        OpenAIOrganizers(tags=["baking", "weeknight dinner", "Baking"], categories=["quick breads"], tools=[]),
     )
     response = suggest(api_client, user, recipe["slug"])
     assert response.status_code == 200
     body = response.json()
 
     assert body["source"] == "snapshot"
-    # matched the way an import matches, and repeats dropped
+    # written as an import would write them, matched to existing ones, and repeats dropped
     assert [(t["name"], t["existing"] and t["existing"]["id"]) for t in body["tags"]] == [
-        ("baking", str(existing.id)),
-        ("Weeknight", None),
+        ("Baking", str(existing.id)),
+        ("Weeknight Dinner", None),
     ]
-    assert [(c["name"], c["existing"]) for c in body["categories"]] == [("Bread", None)]
+    assert [(c["name"], c["existing"]) for c in body["categories"]] == [("Quick Breads", None)]
 
     # read from the snapshot: the lines as scraped
     assert all(line in messages[0] for line in LINES)
@@ -144,3 +150,65 @@ def test_provider_failure(api_client: TestClient, unique_user_fn_scoped: TestUse
 
     monkeypatch.setattr(OpenAIService, "get_response", failing)
     assert suggest(api_client, user, recipe["slug"]).status_code == 502
+
+
+def test_ai_built_recipe_is_tagged_from_its_page(
+    api_client: TestClient, unique_user_fn_scoped: TestUser, monkeypatch: pytest.MonkeyPatch
+):
+    """An import tags an AI-built recipe from the page text it was built from, so a suggestion must too"""
+
+    user = unique_user_fn_scoped
+    monkeypatch.setattr(recipe_scraper_module, "DEFAULT_SCRAPER_STRATEGIES", [RecipeScraperOpenAI])
+    set_enrichment(user, enabled=True)
+    page_text = f"Grandma's soup, a winter favourite {random_string()}"
+
+    async def mock_get_response(self, prompt, message, *args, response_schema=None, **kwargs):
+        if response_schema is OpenAICompiledSource:
+            return OpenAICompiledSource(contains_recipe=True, content=page_text)
+        if response_schema is OpenAIRecipe:
+            return OpenAIRecipe(
+                name=random_string(),
+                ingredients=[OpenAIRecipeIngredient(text="2 eggs")],
+                instructions=[OpenAIRecipeInstruction(text="Whisk.")],
+            )
+        if response_schema is OpenAIIngredients:
+            return OpenAIIngredients(ingredients=[PARSED[line] for line in json.loads(message)])
+        return None
+
+    monkeypatch.setattr(OpenAIService, "get_response", mock_get_response)
+    recipe = import_recipe(api_client, user, f"<html><body><p>{random_string()}</p></body></html>")
+
+    messages = mock_ai(monkeypatch, OpenAIOrganizers(tags=["Soup"]))
+    response = suggest(api_client, user, recipe["slug"])
+    assert response.status_code == 200
+    assert response.json()["source"] == "snapshot"
+    assert page_text in messages[0]
+
+
+def test_unreadable_snapshot_falls_back_to_the_recipe(
+    api_client: TestClient, unique_user_fn_scoped: TestUser, monkeypatch
+):
+    user = unique_user_fn_scoped
+    set_enrichment(user, enabled=False)
+    mock_ai(monkeypatch, None)
+    recipe = import_recipe(api_client, user, page_recipe(random_string()))
+    snapshot_path(recipe["id"]).write_text("{not json")
+
+    messages = mock_ai(monkeypatch, OpenAIOrganizers(tags=["Baking"]))
+    response = suggest(api_client, user, recipe["slug"])
+    assert response.status_code == 200
+    assert response.json()["source"] == "recipe"
+    assert all(line in messages[0] for line in LINES)
+
+
+def test_rate_limited(api_client: TestClient, unique_user_fn_scoped: TestUser, monkeypatch):
+    user = unique_user_fn_scoped
+    set_enrichment(user, enabled=False)
+    mock_ai(monkeypatch, None)
+    recipe = import_recipe(api_client, user, page_recipe(random_string()))
+
+    async def limited(*_args, **_kwargs):
+        raise exceptions.RateLimitError("slow down")
+
+    monkeypatch.setattr(OpenAIService, "get_response", limited)
+    assert suggest(api_client, user, recipe["slug"]).status_code == 429
