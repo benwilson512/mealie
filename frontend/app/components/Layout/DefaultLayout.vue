@@ -96,7 +96,6 @@
 <script setup lang="ts">
 import { useLoggedInState } from "~/composables/use-logged-in-state";
 import type { SideBarLink } from "~/types/application-types";
-import { useGroupSelf } from "~/composables/use-groups";
 import { useCookbookPreferences } from "~/composables/use-users/preferences";
 import { useCookbookStore, usePublicCookbookStore } from "~/composables/store/use-cookbook-store";
 import type { CookBookOut } from "~/lib/api/types/cookbook";
@@ -105,7 +104,6 @@ const i18n = useI18n();
 const { $globals } = useNuxtApp();
 const auth = useMealieAuth();
 const { isOwnGroup } = useLoggedInState();
-const { group } = useGroupSelf();
 
 const route = useRoute();
 const groupSlug = computed(() => route.params.groupSlug as string || auth.user.value?.groupSlug || "");
@@ -131,8 +129,6 @@ const cookbooks = computed(() => {
   }
   return [];
 });
-
-const showAIImport = computed(() => group.value?.aiProviderSettings?.aiEnabled);
 
 const { sidebar, toggleSidebar } = useSidebarState();
 
@@ -206,7 +202,7 @@ const createLinks = computed(() => [
     subtitle: i18n.t("recipe.import-with-ai-subtitle"),
     to: `/g/${groupSlug.value}/r/create/ai`,
     restricted: true,
-    hide: !showAIImport.value,
+    hide: true, // one import path: URL
   },
   {
     insertDivider: true,

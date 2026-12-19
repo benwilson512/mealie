@@ -738,6 +738,7 @@ describe("useParseIngredientsDialog", () => {
     });
   });
   test("parser preferences are stored automatically", async () => {
+    group.value.aiProviderSettings.aiEnabled = false;
     preferences.value.parser = "";
     const wrapped = wrapper();
     const { parser, parserPreferences, setParser, setDontShow } = wrapped.vm;
@@ -755,7 +756,36 @@ describe("useParseIngredientsDialog", () => {
     expect(newPrefs.dontShowInfoPage).toBe(true);
   });
 
+  describe("AI parser default", () => {
+    test("starts on the AI parser when the group has a provider, over a stored preference", () => {
+      preferences.value.parser = "nlp";
+      expect(wrapper().vm.parser).toBe("openai");
+    });
+
+    test("a stored AI choice falls back when the group has no provider", () => {
+      group.value.aiProviderSettings.aiEnabled = false;
+      preferences.value.parser = "openai";
+      expect(wrapper().vm.parser).toBe("nlp");
+    });
+
+    test("switches to the AI parser when the group loads after the dialog opens", async () => {
+      group.value.aiProviderSettings.aiEnabled = false;
+      preferences.value.parser = "nlp";
+      const wrapped = wrapper();
+      expect(wrapped.vm.parser).toBe("nlp");
+
+      group.value.aiProviderSettings.aiEnabled = true;
+      await wrapped.vm.$nextTick();
+
+      expect(wrapped.vm.parser).toBe("openai");
+    });
+  });
+
   describe("locale-aware parser default", () => {
+    beforeEach(() => {
+      group.value.aiProviderSettings.aiEnabled = false;
+    });
+
     test("an English locale with nothing stored keeps the natural language processor", () => {
       parsingStorageEmpty = true;
       const { parser, showNlpLanguageHint } = wrapper().vm;

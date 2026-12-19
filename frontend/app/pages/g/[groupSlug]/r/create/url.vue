@@ -2,7 +2,7 @@
   <div>
     <v-form
       ref="domUrlForm"
-      @submit.prevent="createByUrl(recipeUrl, importKeywordsAsTags, importCategories)"
+      @submit.prevent="createByUrl(recipeUrl)"
     >
       <div>
         <v-card-title class="headline">
@@ -13,20 +13,6 @@
             <p>{{ $t('recipe.scrape-recipe-description') }}</p>
             <p v-if="group?.aiProviderSettings?.audioProviderEnabled">
               {{ $t('recipe.scrape-recipe-description-transcription') }}
-            </p>
-          </v-card-text>
-          <v-card-text class="px-0">
-            <p>
-              {{ $t('recipe.scrape-recipe-have-a-lot-of-recipes') }}
-              <router-link :to="bulkImporterTarget" class="text-primary">{{ $t('recipe.scrape-recipe-suggest-bulk-importer') }}</router-link>.
-            </p>
-            <p>
-              {{ $t('recipe.scrape-recipe-have-raw-html-or-json-data') }}
-              <router-link :to="htmlOrJsonImporterTarget" class="text-primary">{{ $t('recipe.scrape-recipe-you-can-import-from-raw-data-directly') }}</router-link>.
-            </p>
-            <p v-if="aiEnabled">
-              {{ $t('recipe.scrape-recipe-have-ai-read-the-page') }}
-              <router-link :to="aiImporterTarget" class="text-primary">{{ $t('recipe.import-with-ai') }}</router-link>.
             </p>
           </v-card-text>
           <v-text-field
@@ -44,30 +30,6 @@
             persistent-hint
           />
         </v-card-text>
-        <v-checkbox
-          v-model="importKeywordsAsTags"
-          color="primary"
-          hide-details
-          :label="$t('recipe.import-original-keywords-as-tags')"
-        />
-        <v-checkbox
-          v-model="importCategories"
-          color="primary"
-          hide-details
-          :label="$t('recipe.import-original-categories')"
-        />
-        <v-checkbox
-          v-model="stayInEditMode"
-          color="primary"
-          hide-details
-          :label="$t('recipe.stay-in-edit-mode')"
-        />
-        <v-checkbox
-          v-model="parseRecipe"
-          color="primary"
-          hide-details
-          :label="$t('recipe.parse-recipe-ingredients-after-import')"
-        />
         <v-card-actions class="justify-center">
           <div style="width: 100%" class="text-center">
             <div style="width: 250px; margin: 0 auto">
@@ -105,46 +67,9 @@
         </v-card-title>
         <v-divider class="my-3 mx-2" />
 
-        <div class="force-url-white">
-          <p>
-            {{ $t("recipe.scrape-recipe-website-being-blocked") }}
-            <router-link :to="htmlOrJsonImporterTarget">{{ $t("recipe.scrape-recipe-try-importing-raw-html-instead") }}</router-link>
-          </p>
-          <p v-if="aiEnabled">
-            {{ $t("recipe.scrape-recipe-have-ai-read-the-page") }}
-            <router-link :to="aiImporterTarget">{{ $t("recipe.import-with-ai") }}</router-link>.
-          </p>
-          <br>
-          <p>
-            {{ $t("new-recipe.error-details") }}
-          </p>
-        </div>
-        <div class="d-flex row justify-space-around my-3 force-url-white">
-          <a
-            class="dark text-primary"
-            href="https://developers.google.com/search/docs/data-types/recipe"
-            target="_blank"
-            rel="noreferrer nofollow"
-          >
-            {{ $t("new-recipe.google-ld-json-info") }}
-          </a>
-          <a
-            class="text-primary"
-            href="https://github.com/mealie-recipes/mealie/issues"
-            target="_blank"
-            rel="noreferrer nofollow"
-          >
-            {{ $t("new-recipe.github-issues") }}
-          </a>
-          <a
-            class="text-primary"
-            href="https://schema.org/Recipe"
-            target="_blank"
-            rel="noreferrer nofollow"
-          >
-            {{ $t("new-recipe.recipe-markup-specification") }}
-          </a>
-        </div>
+        <p>
+          {{ $t("recipe.scrape-recipe-website-being-blocked") }}
+        </p>
       </v-alert>
     </v-expand-transition>
   </div>
@@ -177,18 +102,13 @@ const { group } = useGroupSelf();
 const router = useRouter();
 const tags = useTagStore();
 
-const {
-  importKeywordsAsTags,
-  importCategories,
-  stayInEditMode,
-  parseRecipe,
-  navigateToRecipe,
-} = useNewRecipeOptions();
-
-const bulkImporterTarget = computed(() => `/g/${groupSlug.value}/r/create/bulk`);
-const htmlOrJsonImporterTarget = computed(() => `/g/${groupSlug.value}/r/create/html`);
-const aiImporterTarget = computed(() => `/g/${groupSlug.value}/r/create/ai`);
-const aiEnabled = computed(() => !!group.value?.aiProviderSettings?.aiEnabled);
+// This is the one import path, so its options are fixed rather than offered. The page's own
+// tags and categories are always requested: with AI enrichment on, the server swaps them for
+// ones picked from the group's lists. The server parses the ingredients during the import, so
+// the recipe opens without the parse dialog, and not in edit mode.
+const IMPORT_TAGS = true;
+const IMPORT_CATEGORIES = true;
+const { navigateToRecipe } = useNewRecipeOptions({ enableStayInEditMode: false, enableParseRecipe: false });
 
 function handleResponse(response: AxiosResponse<string> | null, refreshTags = false) {
   if (response?.status !== 201) {
@@ -227,32 +147,6 @@ const recipeUrl = computed({
   },
 });
 
-onMounted(() => {
-  if (recipeUrl.value) {
-    // Apply legacy query params for older automations such as the Bookmarklet.
-    // These are no longer used by the app itself but are easy to keep supporting.
-    const importKeywordsAsTagsParam = route.query.use_keywords;
-    if (importKeywordsAsTagsParam === "1") {
-      importKeywordsAsTags.value = true;
-    }
-    else if (importKeywordsAsTagsParam === "0") {
-      importKeywordsAsTags.value = false;
-    }
-
-    const stayInEditModeParam = route.query.edit;
-    if (stayInEditModeParam === "1") {
-      stayInEditMode.value = true;
-    }
-    else if (stayInEditModeParam === "0") {
-      stayInEditMode.value = false;
-    }
-
-    // The URL is pre-filled via the recipeUrl computed property.
-    // Do not auto-submit: the user should review the import options and
-    // confirm by clicking the submit button.
-  }
-});
-
 const domUrlForm = ref<VForm | null>(null);
 
 // Remove import URL from query params when leaving the page
@@ -266,7 +160,7 @@ onBeforeRouteLeave((to) => {
 });
 
 const createStatus = ref<string | null>(null);
-async function createByUrl(url: string | null, importKeywordsAsTags: boolean, importCategories: boolean) {
+async function createByUrl(url: string | null) {
   if (url === null) {
     return;
   }
@@ -278,17 +172,11 @@ async function createByUrl(url: string | null, importKeywordsAsTags: boolean, im
   state.loading = true;
   const { response } = await api.recipes.createOneByUrl(
     url,
-    importKeywordsAsTags,
-    importCategories,
+    IMPORT_TAGS,
+    IMPORT_CATEGORIES,
     (message: string) => createStatus.value = message,
   );
   createStatus.value = null;
-  handleResponse(response, importKeywordsAsTags);
+  handleResponse(response, IMPORT_TAGS);
 }
 </script>
-
-<style scoped>
-.force-url-white a {
-  color: white !important;
-}
-</style>

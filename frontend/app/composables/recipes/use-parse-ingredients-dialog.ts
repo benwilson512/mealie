@@ -33,7 +33,18 @@ export function useParseIngredientsDialog(
   // other languages: it recognises the quantity but leaves the unit in the food name.
   const isEnglishLocale = computed(() => (i18n.locale.value || "").toLowerCase().startsWith("en"));
   const parserPreferences = useParsingPreferences(isEnglishLocale.value ? "nlp" : "brute");
-  const parser = ref<Parser>(parserPreferences.value.parser || "nlp");
+  const aiEnabled = computed(() => !!group.value?.aiProviderSettings?.aiEnabled);
+  // With an AI provider, the dialog always starts on the AI parser, whatever this browser stored
+  // before: imports parse with it too, so it's the one known to match the foods list. Another
+  // parser can still be picked for the current parse.
+  function initialParser(): Parser {
+    if (aiEnabled.value) {
+      return "openai";
+    }
+    const stored = parserPreferences.value.parser;
+    return stored && stored !== "openai" ? stored : isEnglishLocale.value ? "nlp" : "brute";
+  }
+  const parser = ref<Parser>(initialParser());
   const showNlpLanguageHint = computed(() => parser.value === "nlp" && !isEnglishLocale.value);
   const dontShowInfoPage = ref(parserPreferences.value.dontShowInfoPage);
   const availableParsers = computed(() => {
@@ -400,6 +411,13 @@ export function useParseIngredientsDialog(
 
   watch(parser, () => {
     parserPreferences.value.parser = parser.value;
+  });
+
+  // The group can finish loading after the dialog opens
+  watch(aiEnabled, () => {
+    if (!parsedIngs.value.length) {
+      parser.value = initialParser();
+    }
   });
 
   watch(dontShowInfoPage, () => {

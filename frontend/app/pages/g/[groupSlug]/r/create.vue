@@ -45,7 +45,6 @@
 <script setup lang="ts">
 import type { MenuItem } from "~/components/global/BaseOverflowButton.vue";
 import AdvancedOnly from "~/components/global/AdvancedOnly.vue";
-import { useGroupSelf } from "~/composables/use-groups";
 
 definePageMeta({
   middleware: ["auth", "group-only"],
@@ -54,7 +53,6 @@ definePageMeta({
 const i18n = useI18n();
 const auth = useMealieAuth();
 const { $globals } = useNuxtApp();
-const { group } = useGroupSelf();
 
 useSeoMeta({
   title: i18n.t("general.create"),
@@ -70,17 +68,19 @@ const subpages = computed<MenuItem[]>(() => [
     icon: $globals.icons.link,
     text: i18n.t("recipe.bulk-url-import"),
     value: "bulk",
+    hide: true, // one import path: URL
   },
   {
     icon: $globals.icons.codeTags,
     text: i18n.t("recipe.import-from-html-or-json"),
     value: "html",
+    hide: true, // one import path: URL
   },
   {
     icon: $globals.icons.autoFix,
     text: i18n.t("recipe.import-with-ai"),
     value: "ai",
-    hide: !group.value?.aiProviderSettings?.aiEnabled,
+    hide: true, // one import path: URL
   },
   {
     icon: $globals.icons.edit,
@@ -91,11 +91,13 @@ const subpages = computed<MenuItem[]>(() => [
     icon: $globals.icons.zip,
     text: i18n.t("recipe.import-with-zip"),
     value: "zip",
+    hide: true, // one import path: URL
   },
   {
     icon: $globals.icons.robot,
     text: i18n.t("recipe.debug-scraper"),
     value: "debug",
+    hide: true, // one import path: URL
   },
 ]);
 
