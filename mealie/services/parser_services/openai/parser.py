@@ -105,6 +105,9 @@ class OpenAIParser(ABCIngredientParser):
         Unlike the ingredient's own food, a substitute cannot be invented here: the column holds
         a food id, and an id for a food that does not exist yet is dropped on save. The note
         fallback is what keeps the alternative from being lost either way.
+
+        Only an exact match of a food's name, plural name or alias links: a fuzzy match would turn
+        "tamari" into "tamarind", and a link to the wrong food is worse than the note.
         """
 
         ingredient_food = self.data_matcher.find_food_match(food) if food else None
@@ -115,7 +118,7 @@ class OpenAIParser(ABCIngredientParser):
             if not substitute:
                 continue
 
-            food_match = self.data_matcher.find_food_match(substitute)
+            food_match = self.data_matcher.find_food_match(substitute, fuzzy=False)
             if not food_match:
                 substitutions.append(RecipeIngredientSubstitution(note=substitute))
             elif not ingredient_food or food_match.id != ingredient_food.id:

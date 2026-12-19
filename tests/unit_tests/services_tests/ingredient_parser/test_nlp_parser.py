@@ -10,9 +10,11 @@ from text_unidecode import unidecode
 
 from mealie.db.db_setup import session_context
 from mealie.lang.providers import get_locale_provider
+from mealie.repos.repository_factory import AllRepositories
 from mealie.schema.recipe.recipe_ingredient import (
     IngredientFoodCreate,
     IngredientFoodOut,
+    IngredientFoodSave,
     IngredientUnitCreate,
     IngredientUnitOut,
     RecipeIngredient,
@@ -170,6 +172,42 @@ def test_nlp_parser_converts_extra_ingredients(
     # the amount has nowhere to live on a substitution, so the whole thing stays as text
     assert substitutions[2].substitute_food_id is None
     assert substitutions[2].note and "onion" in substitutions[2].note
+
+
+def test_nlp_parser_extra_ingredients_match_exactly(
+    unique_local_group_id: UUID4,
+    unique_db: AllRepositories,
+    parsed_ingredient_data: tuple[list[IngredientFoodOut], list[IngredientUnitOut]],
+):
+    """
+    An alternative links to a food only when it names that food exactly, by name, plural name or
+    alias. A near miss keeps its text: "tamari" is close enough to "tamarind" to fuzzy match, but
+    it is a different ingredient, and a wrong link is worse than none.
+    """
+
+    foods, _ = parsed_ingredient_data
+    plural = next(food for food in foods if food.name == "PluralFoodTest")
+    aliased = next(food for food in foods if food.name == "IHaveAnAlias")
+    tamarind = unique_db.ingredient_foods.create(IngredientFoodSave(name="tamarind", group_id=unique_local_group_id))
+
+    with session_context() as session:
+        parser = cast(
+            NLPParser, get_parser(RegisteredParser.nlp, unique_local_group_id, session, get_locale_provider())
+        )
+
+        substitutions = parser._convert_extra_ingredients(
+            [
+                RecipeIngredient(food=IngredientFoodCreate(name=name))
+                for name in ["tamari", "Tamarind", "myfoodisplural", "thisismyalias"]
+            ]
+        )
+
+    assert [(sub.substitute_food_id, sub.note) for sub in substitutions] == [
+        (None, "tamari"),
+        (tamarind.id, None),
+        (plural.id, None),
+        (aliased.id, None),
+    ]
 
 
 @pytest.mark.parametrize(

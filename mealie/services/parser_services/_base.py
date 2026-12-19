@@ -102,12 +102,17 @@ class DataMatcher:
     ) -> T | None:
         return find_match(match_value, store_map=store_map, fuzzy_match_threshold=fuzzy_match_threshold)
 
-    def find_food_match(self, food: IngredientFoodOut | IngredientFoodCreate | str) -> IngredientFoodOut | None:
+    def find_food_match(
+        self, food: IngredientFoodOut | IngredientFoodCreate | str, *, fuzzy: bool = True
+    ) -> IngredientFoodOut | None:
         if isinstance(food, IngredientFoodOut):
             return food
 
         food_name = food if isinstance(food, str) else food.name
         match_value = IngredientFoodModel.normalize(food_name)
+        if not fuzzy:
+            return self.foods_by_alias.get(match_value)
+
         return self.find_match(
             match_value,
             store_map=self.foods_by_alias,
