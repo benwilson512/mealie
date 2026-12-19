@@ -42,6 +42,7 @@ from mealie.schema.make_dependable import make_dependable
 from mealie.schema.recipe import RecipeOut, ScrapeRecipe, ScrapeRecipeData
 from mealie.schema.recipe.recipe import RecipeCreate, RecipeDraft, RecipeLastMade, RecipeSummary, RecipeUrlBulkCreate
 from mealie.schema.recipe.recipe_asset import RecipeAsset
+from mealie.schema.recipe.recipe_organizer_suggestions import OrganizerSuggestions
 from mealie.schema.recipe.recipe_organizers import CategoryDraft, TagDraft, ToolDraft
 from mealie.schema.recipe.recipe_scraper import ScrapeRecipeAI, ScrapeRecipeTest
 from mealie.schema.recipe.recipe_suggestion import RecipeSuggestionQuery, RecipeSuggestionResponse
@@ -70,6 +71,7 @@ from mealie.services.openai import OpenAINotEnabledException
 from mealie.services.recipe.ai_recipe_service import AIProviderNotEnabledError, AIRecipeService, DocumentReadError
 from mealie.services.recipe.import_workflow.exceptions import NoRecipeDataError
 from mealie.services.recipe.mealie_export import InvalidMealieExportError, parse_mealie_export
+from mealie.services.recipe.organizer_suggestions import suggest_organizers
 from mealie.services.recipe.recipe_data_service import (
     InvalidDomainError,
     NotAnImageError,
@@ -715,6 +717,39 @@ class RecipeController(BaseRecipeController):
             )
 
         return new_recipe
+
+    @router.post("/{slug}/organizers/suggest", response_model=OrganizerSuggestions)
+    async def suggest_organizers(self, slug: str = Path(..., description="A recipe's slug or id")):
+        """
+        Asks the AI provider for a saved recipe's tags, categories and tools, with the same prompt
+        and rules as an import, and returns them without changing anything. Each suggestion names
+        the existing organizer it matches, or none if applying it would create a new one.
+
+        Reads the recipe as it was scraped, from its source snapshot, when it has one; otherwise
+        the saved recipe.
+        """
+        try:
+            recipe = self.service.get_one(slug)
+        except Exception as e:
+            self.handle_exceptions(e)
+            return None
+
+        try:
+            return await suggest_organizers(self.repos, self.translator, recipe)
+        except OpenAINotEnabledException as e:
+            raise HTTPException(
+                status_code=400, detail=ErrorResponse.respond(message=self.t("recipe.import-errors.ai-not-enabled"))
+            ) from e
+        except exceptions.RateLimitError as e:
+            raise HTTPException(
+                status_code=429, detail=ErrorResponse.respond(message=self.t("exceptions.rate-limit-error"))
+            ) from e
+        except Exception as e:
+            # the provider client wraps every failure in a bare Exception
+            self.logger.exception("Failed to suggest organizers")
+            raise HTTPException(
+                status_code=502, detail=ErrorResponse.respond(message=self.t("recipe.import-errors.ai-request-failed"))
+            ) from e
 
     @router.put("/{slug}", response_model=RecipeOut)
     def update_one(self, slug: str, data: RecipeDraft):
