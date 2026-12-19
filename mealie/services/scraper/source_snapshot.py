@@ -10,7 +10,7 @@ import writes the source once, as it stood before any of those steps ran.
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import UUID4, BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
@@ -18,6 +18,9 @@ from pydantic.alias_generators import to_camel
 from mealie import __version__
 from mealie.core.root_logger import get_logger
 from mealie.schema.recipe.recipe import RecipeDraft, RecipeOut
+
+if TYPE_CHECKING:
+    from mealie.services.scraper.scraped_extras import ScrapedExtras
 
 SNAPSHOT_VERSION = 1
 SOURCE_DIR_NAME = "source"
@@ -68,6 +71,30 @@ class SourceSnapshot(BaseModel):
             # dumped now, because the later steps refine the draft in place
             scraped_recipe=recipe.model_dump(mode="json", by_alias=True, exclude={"id", "slug"}),
         )
+
+
+def capture_snapshot(
+    strategy: str,
+    recipe: RecipeDraft,
+    extras: ScrapedExtras,
+    url: str | None,
+    resolved_url: str | None,
+) -> SourceSnapshot | None:
+    """Records the source as scraped, before any step refines the recipe in place. A failure is
+    logged and the import goes ahead without a snapshot."""
+
+    try:
+        return SourceSnapshot.capture(
+            strategy,
+            recipe,
+            url=url,
+            resolved_url=resolved_url,
+            schema_recipe=extras.source_schema,
+            source_text=extras.source_text,
+        )
+    except Exception:
+        get_logger().exception("Failed to capture the source snapshot, importing without one")
+        return None
 
 
 def _plain_json(value: dict[str, Any]) -> dict[str, Any]:

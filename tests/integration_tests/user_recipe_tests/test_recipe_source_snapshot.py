@@ -155,3 +155,19 @@ def test_unwritable_snapshot_does_not_raise(monkeypatch: pytest.MonkeyPatch):
 def test_structured_data_that_is_not_plain_json_is_kept_as_text():
     snapshot = SourceSnapshot.capture("Any", RecipeDraft(name="x", slug=""), schema_recipe={"when": uuid4()})
     assert isinstance(snapshot.schema_recipe["when"], str)
+
+
+def test_failed_capture_still_imports(
+    api_client: TestClient, unique_user_fn_scoped: TestUser, monkeypatch: pytest.MonkeyPatch
+):
+    user = unique_user_fn_scoped
+    set_enrichment(user, enabled=False, with_provider=False)
+
+    def fail(*_args, **_kwargs):
+        raise ValueError("unexpected page data")
+
+    monkeypatch.setattr(SourceSnapshot, "capture", fail)
+    recipe = import_recipe(api_client, user, page_recipe(random_string(), ["1 cup flour"], ""))
+
+    assert [i["note"] for i in recipe["recipeIngredient"]] == ["1 cup flour"]
+    assert not snapshot_path(recipe["id"]).exists()
