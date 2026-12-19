@@ -13,6 +13,7 @@ from mealie.schema.recipe import RecipeDraft
 from mealie.schema.recipe.recipe import create_recipe_slug
 from mealie.services.recipe.recipe_data_service import RecipeDataService
 from mealie.services.scraper.scraped_extras import ScrapedExtras
+from mealie.services.scraper.source_snapshot import write_snapshot
 
 from .cleaner import NO_IMAGE
 from .recipe_scraper import RecipeScraper
@@ -64,6 +65,9 @@ async def create_from_html(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, {"details": ParserErrors.BAD_RECIPE_DATA.value})
 
     new_recipe = await finalize_scraped_recipe(new_recipe, translator, on_progress=on_progress)
+    if extras and extras.snapshot and new_recipe.id:
+        write_snapshot(new_recipe.id, extras.snapshot)
+
     return new_recipe, extras
 
 

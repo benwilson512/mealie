@@ -17,6 +17,7 @@ from mealie.services.recipe.import_workflow import (
 from mealie.services.recipe.import_workflow.base import WorkflowStep
 from mealie.services.scraper import cleaner
 from mealie.services.scraper.scraped_extras import ScrapedExtras
+from mealie.services.scraper.source_snapshot import capture_snapshot
 
 from .scraper_strategies import (
     ABCScraperStrategy,
@@ -155,6 +156,9 @@ class RecipeScraper:
             except Exception:
                 self.logger.exception(f"Failed to clean recipe data from {scraper.__class__.__name__}")
                 continue
+
+            if extras:
+                extras.snapshot = capture_snapshot(ScraperClass.__name__, recipe, extras, url, resolved_url)
 
             if not ScraperClass.uses_ai and self._should_enrich():
                 await self._enrich(
