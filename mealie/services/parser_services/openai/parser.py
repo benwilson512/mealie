@@ -2,6 +2,7 @@ import json
 
 from rapidfuzz import fuzz
 
+from mealie.core.root_logger import get_logger
 from mealie.schema.openai.recipe_ingredient import OpenAIIngredient, OpenAIIngredients
 from mealie.schema.recipe.recipe_ingredient import (
     IngredientConfidence,
@@ -15,6 +16,11 @@ from mealie.services.openai import OpenAIDataInjection, OpenAIService
 
 from .._base import ABCIngredientParser
 from ..parser_utils import extract_quantity_from_string
+
+# Above this many food names and aliases, the list is left out of the prompt
+# (food matching then works as it did before) rather than growing the prompt
+# without limit.
+MAX_FOODS_IN_PROMPT = 5000
 
 
 class OpenAIParser(ABCIngredientParser):
@@ -137,9 +143,22 @@ class OpenAIParser(ABCIngredientParser):
 
         return self.find_ingredient_match(parsed_ingredient)
 
+    def _food_names(self) -> list[str]:
+        """Every food's name, plural name and aliases as written (not normalized), for the prompt.
+
+        Each of these resolves back to its food in `find_food_match`, which normalizes before it looks up.
+        """
+        names: set[str] = set()
+        for food in self.data_matcher.foods_by_id.values():
+            names.update(n.strip() for n in (food.name, food.plural_name) if n and n.strip())
+            names.update(a.name.strip() for a in food.aliases or [] if a.name and a.name.strip())
+
+        return sorted(names, key=str.casefold)
+
     def _get_prompt(self, service: OpenAIService) -> str:
+        data_injections: list[OpenAIDataInjection] = []
         if self.data_matcher.units_by_alias:
-            data_injections = [
+            data_injections.append(
                 OpenAIDataInjection(
                     description=(
                         "Below is a list of units found in the units database. While parsing, you should "
@@ -147,14 +166,35 @@ class OpenAIParser(ABCIngredientParser):
                         "find a unit in the input that does not exist in this list. This should not prevent "
                         "you from parsing that text as a unit."
                     ),
-                    value=list(set(self.data_matcher.units_by_alias)),
-                ),
-            ]
+                    value=sorted(set(self.data_matcher.units_by_alias)),
+                )
+            )
 
-        else:
-            data_injections = None
+        food_names = self._food_names()
+        if len(food_names) > MAX_FOODS_IN_PROMPT:
+            # Matching quietly gets worse without the list, so say so every time it happens.
+            get_logger().warning(
+                f"Foods list left out of the AI ingredient parser prompt: {len(food_names)} food names and "
+                f"aliases exceed MAX_FOODS_IN_PROMPT ({MAX_FOODS_IN_PROMPT}). Foods will match less often."
+            )
+        elif food_names:
+            data_injections.append(
+                OpenAIDataInjection(
+                    description=(
+                        "Below is a list of foods found in the foods database, including plural forms and "
+                        "aliases. When the food in the input is in this list, or is a variety, grade or "
+                        "preparation of a food in it, use the most specific listed name, exactly as written, "
+                        "for the food, and put any remaining descriptive words in the note (e.g., "
+                        '"2 tbsp extra-virgin olive oil" with "olive oil" in the list: food "olive oil", '
+                        'note "extra-virgin"). If no listed food is the same ingredient, give the food as it '
+                        "appears in the input. Never substitute a different ingredient just because it is in "
+                        "the list."
+                    ),
+                    value=food_names,
+                )
+            )
 
-        return service.get_prompt("recipes.parse-recipe-ingredients", data_injections=data_injections)
+        return service.get_prompt("recipes.parse-recipe-ingredients", data_injections=data_injections or None)
 
     async def _parse(self, ingredients: list[str]) -> OpenAIIngredients:
         service = OpenAIService(self.repos)

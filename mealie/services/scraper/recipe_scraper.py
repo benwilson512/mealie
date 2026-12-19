@@ -8,11 +8,13 @@ from mealie.schema.recipe.recipe import RecipeDraft
 from mealie.services.openai import OpenAIService
 from mealie.services.recipe.import_workflow import (
     ENRICHMENT_WORKFLOW_STEPS,
+    PARSE_INGREDIENTS_WORKFLOW_STEPS,
     RecipeImportWorkflow,
     WorkflowContext,
     WorkflowInput,
     WorkflowOptions,
 )
+from mealie.services.recipe.import_workflow.base import WorkflowStep
 from mealie.services.scraper import cleaner
 from mealie.services.scraper.scraped_extras import ScrapedExtras
 
@@ -163,6 +165,17 @@ class RecipeScraper:
                     on_progress=on_progress,
                     resolve_organizers=include_tags or include_categories,
                 )
+            elif self._ai_enabled():
+                # Not enriched, or built by the AI strategy, whose structured ingredients the
+                # cleaner has just flattened back to text: parse the ingredient lines only.
+                await self._enrich(
+                    recipe,
+                    extras,
+                    url,
+                    resolved_url,
+                    on_progress=on_progress,
+                    steps=PARSE_INGREDIENTS_WORKFLOW_STEPS,
+                )
 
             return recipe, extras
 
@@ -173,6 +186,11 @@ class RecipeScraper:
         settings = self.repos.group_ai_provider_settings.get_one(group_id) if group_id else None
         return bool(settings and settings.enrich_non_ai_imports_enabled)
 
+    def _ai_enabled(self) -> bool:
+        group_id = self.repos.scoped_group_id
+        settings = self.repos.group_ai_provider_settings.get_one(group_id) if group_id else None
+        return bool(settings and settings.ai_enabled)
+
     async def _enrich(
         self,
         recipe: RecipeDraft,
@@ -181,9 +199,10 @@ class RecipeScraper:
         resolved_url: str | None,
         on_progress: Callable[[str], Awaitable[None]] | None = None,
         resolve_organizers: bool = False,
+        steps: list[WorkflowStep] | None = None,
     ) -> None:
         """
-        Runs the import workflow's enrichment steps over a recipe that was scraped without AI.
+        Runs the import workflow's enrichment steps (or `steps`) over a scraped recipe.
 
         The recipe is refined in place. Organizers are reported back through `extras`, replacing
         any the page declared, so the caller applies them the same way as with every other strategy.
@@ -201,7 +220,7 @@ class RecipeScraper:
         )
 
         try:
-            await RecipeImportWorkflow(ENRICHMENT_WORKFLOW_STEPS).run(ctx)
+            await RecipeImportWorkflow(ENRICHMENT_WORKFLOW_STEPS if steps is None else steps).run(ctx)
         except Exception:
             # an unenriched recipe is still a successful import
             self.logger.exception("Failed to enrich scraped recipe, keeping it as scraped")

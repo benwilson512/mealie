@@ -14,6 +14,8 @@ from mealie.schema.openai.recipe import (
     OpenAIRecipeIngredient,
     OpenAIRecipeInstruction,
 )
+from mealie.schema.openai.recipe_ingredient import OpenAIIngredient, OpenAIIngredients
+from mealie.schema.recipe.recipe_ingredient import IngredientFoodSave
 from mealie.services.openai import OpenAIService
 from mealie.services.recipe.import_workflow import RecipeImportWorkflow
 from mealie.services.recipe.recipe_data_service import RecipeDataService
@@ -45,6 +47,7 @@ def mock_ai(
     monkeypatch: pytest.MonkeyPatch,
     organizers: OpenAIOrganizers | None = None,
     openai_recipe: OpenAIRecipe | None = None,
+    ingredients: dict[str, OpenAIIngredient] | None = None,
 ) -> list[str]:
     """Installs a stand-in provider, returning the list of schemas it was asked for."""
 
@@ -61,6 +64,8 @@ def mock_ai(
             return OpenAICompiledSource(contains_recipe=True, content=random_string(), language=None, image_url=None)
         if response_schema is OpenAIRecipe:
             return openai_recipe
+        if response_schema is OpenAIIngredients and ingredients is not None:
+            return OpenAIIngredients(ingredients=[ingredients[line] for line in json.loads(message)])
 
         return None
 
@@ -106,7 +111,7 @@ def test_scraped_recipe_is_enriched_when_enabled(
 
     recipe = import_recipe(api_client, unique_user, schema_recipe(random_string()))
 
-    assert requested_schemas == ["OpenAIInstructionEnrichments"]
+    assert requested_schemas == ["OpenAIIngredients", "OpenAIInstructionEnrichments"]
     first_ingredient = recipe["recipeIngredient"][0]["referenceId"]
     assert recipe["recipeInstructions"][0]["ingredientReferences"] == [{"referenceId": first_ingredient}]
 
@@ -121,8 +126,11 @@ def test_scraped_recipe_is_not_enriched_when_disabled(
 
     recipe = import_recipe(api_client, unique_user, schema_recipe(random_string()))
 
-    assert requested_schemas == []
+    # with a provider, the ingredient lines are still parsed; the stand-in returns nothing, so they stay as text
+    assert requested_schemas == (["OpenAIIngredients"] if with_provider else [])
     assert recipe["recipeInstructions"][0]["ingredientReferences"] == []
+    assert [i["note"] for i in recipe["recipeIngredient"]] == ["1 cup flour", "2 eggs"]
+    assert all(i["food"] is None for i in recipe["recipeIngredient"])
 
 
 def test_ai_organizers_replace_the_pages_own(
@@ -188,3 +196,81 @@ def test_ai_scraped_recipe_is_not_enriched_twice(
     import_recipe(api_client, unique_user, f"<html><body><p>{random_string()}</p></body></html>")
 
     assert requested_schemas.count("OpenAIInstructionEnrichments") == 1
+
+
+PARSED_LINES = {
+    "1 cup flour": OpenAIIngredient(quantity=1, unit="cup", food="flour", note=None),
+    "2 eggs": OpenAIIngredient(quantity=2, unit=None, food="egg", note=None),
+    "1 tbsp flour, sifted": OpenAIIngredient(quantity=1, unit="tbsp", food="Flour", note="sifted"),
+}
+
+
+def parsed_recipe(name: str, lines: list[str]) -> str:
+    return json.dumps(
+        {
+            "@context": "https://schema.org",
+            "@type": "Recipe",
+            "name": name,
+            "recipeIngredient": lines,
+            "recipeInstructions": [{"@type": "HowToStep", "text": "Mix the flour and eggs."}],
+        }
+    )
+
+
+@pytest.mark.parametrize("enrich", [True, False])
+def test_scraped_ingredients_are_parsed(
+    api_client: TestClient, unique_user_fn_scoped: TestUser, monkeypatch: pytest.MonkeyPatch, enrich: bool
+):
+    set_enrichment(unique_user_fn_scoped, enabled=enrich)
+    existing_egg = unique_user_fn_scoped.repos.ingredient_foods.create(
+        IngredientFoodSave(name="egg", plural_name="eggs", group_id=unique_user_fn_scoped.group_id)
+    )
+    requested_schemas = mock_ai(monkeypatch, ingredients=PARSED_LINES)
+
+    lines = ["1 cup flour", "2 eggs", "1 tbsp flour, sifted"]
+    recipe = import_recipe(api_client, unique_user_fn_scoped, parsed_recipe(random_string(), lines))
+
+    assert requested_schemas[0] == "OpenAIIngredients"
+    ingredients = recipe["recipeIngredient"]
+    assert [i["originalText"] for i in ingredients] == lines
+    assert [i["quantity"] for i in ingredients] == [1, 2, 1]
+    assert ingredients[2]["note"] == "sifted"
+
+    # an existing food is matched, and a missing one is created once and shared by both lines
+    assert ingredients[1]["food"]["id"] == str(existing_egg.id)
+    assert ingredients[0]["food"]["id"] and ingredients[0]["food"]["id"] == ingredients[2]["food"]["id"]
+    flour_foods = [f for f in unique_user_fn_scoped.repos.ingredient_foods.get_all() if f.name.casefold() == "flour"]
+    assert len(flour_foods) == 1
+    assert ingredients[0]["unit"]["id"] and ingredients[0]["unit"]["name"] == "cup"
+
+    if enrich:
+        # step links made by the enrichment still point at the parsed ingredient
+        assert recipe["recipeInstructions"][0]["ingredientReferences"] == [
+            {"referenceId": ingredients[0]["referenceId"]}
+        ]
+
+
+def test_ai_built_recipe_ingredients_are_parsed(
+    api_client: TestClient, unique_user_fn_scoped: TestUser, monkeypatch: pytest.MonkeyPatch
+):
+    """A page without recipe data falls back to the AI strategy; its lines are parsed after cleaning flattens them"""
+
+    set_enrichment(unique_user_fn_scoped, enabled=True)
+    requested_schemas = mock_ai(
+        monkeypatch,
+        openai_recipe=OpenAIRecipe(
+            name=random_string(),
+            ingredients=[OpenAIRecipeIngredient(text="2 eggs")],
+            instructions=[OpenAIRecipeInstruction(text="Whisk.")],
+        ),
+        ingredients=PARSED_LINES,
+    )
+
+    recipe = import_recipe(api_client, unique_user_fn_scoped, f"<html><body><p>{random_string()}</p></body></html>")
+
+    assert "OpenAIRecipe" in requested_schemas
+    assert requested_schemas.count("OpenAIIngredients") == 1
+    ingredient = recipe["recipeIngredient"][0]
+    assert ingredient["originalText"] == "2 eggs"
+    assert ingredient["quantity"] == 2
+    assert ingredient["food"]["name"] == "egg"

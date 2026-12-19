@@ -426,3 +426,105 @@ def test_openai_parser_confidence(
         assert abs(confidence.average - expected_avg) < 0.001, (
             f"Average confidence mismatch: expected {expected_avg}, got {confidence.average}"
         )
+
+
+class _PromptCapture:
+    """Stands in for OpenAIService in `_get_prompt`, keeping the data injections it is given"""
+
+    def __init__(self):
+        self.data_injections = None
+
+    def get_prompt(self, name: str, data_injections=None) -> str:
+        self.data_injections = data_injections
+        return name
+
+
+def _food_injection(capture: _PromptCapture) -> list[str] | None:
+    for injection in capture.data_injections or []:
+        if "foods database" in injection.description:
+            return json.loads(injection.value)
+    return None
+
+
+def test_openai_parser_prompt_includes_foods(
+    unique_local_group_id: UUID4,
+    parsed_ingredient_data: tuple[list[IngredientFoodOut], list[IngredientUnitOut]],
+):
+    from mealie.services.parser_services.openai.parser import OpenAIParser
+
+    foods, _ = parsed_ingredient_data
+    with session_context() as session:
+        parser = cast(
+            OpenAIParser, get_parser(RegisteredParser.openai, unique_local_group_id, session, get_locale_provider())
+        )
+        capture = _PromptCapture()
+        parser._get_prompt(cast(OpenAIService, capture))
+
+    food_names = _food_injection(capture)
+    assert food_names is not None
+    # names as written, not normalized, plus plural names and aliases
+    for expected in ["green onion", "ñör̃m̈ãl̈ĩz̈ẽm̈ẽ", "PluralFoodTest", "myfoodisplural", "thisismyalias"]:
+        assert expected in food_names
+    assert {food.name for food in foods} <= set(food_names)
+    assert food_names == sorted(food_names, key=str.casefold)
+    # the units list is still sent alongside
+    assert any("units database" in i.description for i in capture.data_injections)
+
+
+def test_openai_parser_prompt_omits_foods_over_limit(
+    unique_local_group_id: UUID4,
+    parsed_ingredient_data: tuple[list[IngredientFoodOut], list[IngredientUnitOut]],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from mealie.services.parser_services.openai import parser as parser_module
+
+    monkeypatch.setattr(parser_module, "MAX_FOODS_IN_PROMPT", 1)
+    warnings: list[str] = []
+    monkeypatch.setattr(parser_module, "get_logger", lambda: MagicMock(warning=warnings.append))
+    with session_context() as session:
+        parser = cast(
+            parser_module.OpenAIParser,
+            get_parser(RegisteredParser.openai, unique_local_group_id, session, get_locale_provider()),
+        )
+        capture = _PromptCapture()
+        parser._get_prompt(cast(OpenAIService, capture))
+
+    assert _food_injection(capture) is None
+    assert any("units database" in i.description for i in capture.data_injections)
+    assert len(warnings) == 1 and "MAX_FOODS_IN_PROMPT" in warnings[0]
+
+
+def test_openai_parser_listed_food_name_matches(
+    unique_local_group_id: UUID4,
+    parsed_ingredient_data: tuple[list[IngredientFoodOut], list[IngredientUnitOut]],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A food name the model copies from the injected list resolves to that food"""
+
+    foods, _ = parsed_ingredient_data
+    green_onion = next(food for food in foods if food.name == "green onion")
+    aliased = next(food for food in foods if food.name == "IHaveAnAlias")
+
+    async def mock_get_response(self, prompt: str, message: str, *args, **kwargs) -> OpenAIIngredients | None:
+        return OpenAIIngredients(
+            ingredients=[
+                OpenAIIngredient(quantity=2, unit=None, food="green onion", note="thinly sliced"),
+                OpenAIIngredient(quantity=1, unit=None, food="thisismyalias", note=None),
+            ]
+        )
+
+    monkeypatch.setattr(OpenAIService, "get_response", mock_get_response)
+
+    def mock_openai_init(self, repos):
+        self.repos = repos
+
+    monkeypatch.setattr(OpenAIService, "__init__", mock_openai_init)
+
+    with session_context() as session:
+        parser = get_parser(RegisteredParser.openai, unique_local_group_id, session, get_locale_provider())
+        parsed = asyncio.run(parser.parse(["2 green onions, thinly sliced", "1 thisismyalias"]))
+
+    assert isinstance(parsed[0].ingredient.food, IngredientFoodOut)
+    assert parsed[0].ingredient.food.id == green_onion.id
+    assert isinstance(parsed[1].ingredient.food, IngredientFoodOut)
+    assert parsed[1].ingredient.food.id == aliased.id
