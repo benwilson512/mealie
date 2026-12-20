@@ -11,6 +11,7 @@ from mealie.services.openai import OpenAIService
 from mealie.services.parser_services.openai.parser import OpenAIParser
 from mealie.services.recipe.import_workflow import WorkflowContext, WorkflowInput, WorkflowOptions
 from mealie.services.recipe.import_workflow.steps import ParseIngredientsStep
+from mealie.services.seeder.seeder_service import SeederService
 from tests.utils.fixture_schemas import TestUser
 
 translator = get_locale_provider("en-US")
@@ -153,6 +154,33 @@ async def test_words_the_parse_left_out_are_added_to_the_note(unique_user_fn_sco
         None,
     ]
     assert [i.original_text for i in recipe.recipe_ingredient] == list(parsed_lines)
+
+
+@pytest.mark.asyncio
+async def test_an_unlisted_unit_is_created_not_fuzzy_matched(unique_user_fn_scoped: TestUser, parsed_lines):
+    """The model's "pod" and "squirt" become units of their own, not a pound and a quart"""
+
+    SeederService(unique_user_fn_scoped.repos).seed_units("en-US")
+    seeded = {unit.name: unit.id for unit in unique_user_fn_scoped.repos.ingredient_units.get_all()}
+    parsed_lines.update(
+        {
+            "8 cardamom pods": OpenAIIngredient(quantity=8, unit="pod", food="cardamom"),
+            "Squirt of olive oil": OpenAIIngredient(quantity=1, unit="squirt", food="olive oil"),
+            "2 cups sugar": OpenAIIngredient(quantity=2, unit="cups", food="sugar"),
+        }
+    )
+    recipe = RecipeDraft(name="Test", recipe_ingredient=[RecipeIngredient(note=line) for line in parsed_lines])
+
+    recipe = await run_step(unique_user_fn_scoped, recipe)
+
+    units = [i.unit for i in recipe.recipe_ingredient]
+    assert all(unit and unit.id for unit in units)
+    assert [unit.name for unit in units if unit] == ["pod", "squirt", "cup"]
+    assert units[0] and units[0].id not in seeded.values()
+    assert units[1] and units[1].id not in seeded.values()
+    assert units[2] and units[2].id == seeded["cup"]
+    # the unit shows every word, so nothing is added to the notes
+    assert [i.note for i in recipe.recipe_ingredient] == [None, None, None]
 
 
 @pytest.mark.asyncio

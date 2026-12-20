@@ -3,6 +3,7 @@ import json
 from contextlib import asynccontextmanager
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
 import pytest
 from pydantic import UUID4
@@ -23,6 +24,7 @@ from mealie.schema.recipe.recipe_ingredient import (
 )
 from mealie.services.openai import OpenAIService
 from mealie.services.parser_services import RegisteredParser, get_parser
+from mealie.services.seeder.seeder_service import SeederService
 from tests.utils.factories import random_int, random_string
 from tests.utils.fixture_schemas import TestUser
 
@@ -739,3 +741,172 @@ def test_openai_parser_unmatched_unit_letter_gets_full_name(
     unit = parsed[0].ingredient.unit
     assert unit is not None and unit.id is None
     assert unit.name == "teaspoon"
+
+
+@pytest.fixture()
+def seeded_units(unique_db: AllRepositories) -> dict[str, IngredientUnitOut]:
+    """The group's units as seeded for en-US, by name"""
+
+    SeederService(unique_db).seed_units("en-US")
+    return {unit.name: unit for unit in unique_db.ingredient_units.get_all()}
+
+
+SEEDED_UNIT_SPELLINGS = [
+    ("cups", "cup"),
+    ("Cups", "cup"),
+    ("cup", "cup"),
+    ("c", "cup"),
+    ("tablespoons", "tablespoon"),
+    ("Tbsp.", "tablespoon"),
+    ("tbsps", "tablespoon"),
+    ("tsp", "teaspoon"),
+    ("tsps", "teaspoon"),
+    ("teaspoons", "teaspoon"),
+    ("cloves", "clove"),
+    ("ounces", "ounce"),
+    ("oz.", "ounce"),
+    ("lbs", "pound"),
+    ("lbs.", "pound"),
+    ("pounds", "pound"),
+    ("pinches", "pinch"),
+    ("dashes", "dash"),
+    ("splashes", "splash"),
+    ("slices", "slice"),
+    ("cans", "can"),
+    ("bunches", "bunch"),
+    ("quarts", "quart"),
+    ("qts", "quart"),
+    ("liters", "liter"),
+    ("grams", "gram"),
+    ("fluid ounces", "fluid ounce"),
+    ("fl. oz.", "fluid ounce"),
+    ("sprigs", "sprig"),
+    ("heads", "head"),
+]
+
+NOT_SEEDED_UNITS = ["pod", "pods", "squirt", "squirts", "packet", "packets", "bundle", "bundles", "inch", "stick"]
+
+
+@pytest.mark.parametrize("unit_name,expected", SEEDED_UNIT_SPELLINGS)
+def test_openai_unit_matches_seeded_unit_exactly(
+    unique_local_group_id: UUID4, seeded_units: dict[str, IngredientUnitOut], unit_name: str, expected: str
+):
+    """Every common spelling of a seeded unit finds it without fuzzy matching"""
+
+    with session_context() as session:
+        parser = get_parser(RegisteredParser.openai, unique_local_group_id, session, get_locale_provider())
+        assert parser.fuzzy_unit_match is False
+        match = parser.data_matcher.find_unit_match(unit_name, fuzzy=False)
+
+    assert match is not None and match.id == seeded_units[expected].id
+
+
+@pytest.mark.parametrize("unit_name", NOT_SEEDED_UNITS)
+def test_openai_unit_does_not_fuzzy_match_a_seeded_unit(
+    unique_local_group_id: UUID4, seeded_units: dict[str, IngredientUnitOut], unit_name: str
+):
+    """ "pod" scores above the fuzzy cutoff against "pound", "squirt" against "quart"; exactly, they match nothing"""
+
+    with session_context() as session:
+        parser = get_parser(RegisteredParser.openai, unique_local_group_id, session, get_locale_provider())
+        assert parser.data_matcher.find_unit_match(unit_name, fuzzy=False) is None
+
+
+@pytest.mark.parametrize(
+    "unit_name,expected",
+    [
+        *SEEDED_UNIT_SPELLINGS,
+        ("inches", "inch"),
+        ("sticks", "stick"),
+        ("pods", "pod"),
+        ("leaves", "leaf"),
+        ("berries", "berry"),
+    ],
+)
+def test_openai_unit_plural_finds_unit_without_a_plural_name(
+    unique_local_group_id: UUID4, seeded_units: dict[str, IngredientUnitOut], unit_name: str, expected: str
+):
+    """
+    A unit created from an earlier parse has only a name. A plural or abbreviated plural must still
+    find it, rather than create a second unit called "cups".
+    """
+
+    units = [unit.model_copy(update={"plural_name": None}) for unit in seeded_units.values()]
+    units += [
+        IngredientUnitOut(id=uuid4(), group_id=unique_local_group_id, name=name)
+        for name in ["inch", "stick", "pod", "leaf", "berry"]
+    ]
+    by_name = {unit.name: unit for unit in units}
+
+    with session_context() as session:
+        parser = get_parser(RegisteredParser.openai, unique_local_group_id, session, get_locale_provider())
+        parser.data_matcher._units_by_id = {unit.id: unit for unit in units}
+        match = parser.data_matcher.find_unit_match(unit_name, fuzzy=False)
+
+    assert match is not None and match.id == by_name[expected].id
+
+
+def test_openai_unit_singular_needs_two_letters(unique_local_group_id: UUID4, seeded_units):
+    """ "cs" isn't the plural of the cup's abbreviation "c"; a one-letter singular is never tried"""
+
+    with session_context() as session:
+        parser = get_parser(RegisteredParser.openai, unique_local_group_id, session, get_locale_provider())
+        assert parser.data_matcher.find_unit_match("cs", fuzzy=False) is None
+        assert parser.data_matcher.find_unit_match("gs", fuzzy=False) is None
+
+
+def _parse_with_unit(parser, unit: str, food: str) -> ParsedIngredient:
+    return parser.find_ingredient_match(
+        ParsedIngredient(
+            input=f"8 {food} {unit}",
+            ingredient=RecipeIngredient(
+                quantity=8, unit=IngredientUnitCreate(name=unit), food=IngredientFoodCreate(name=food)
+            ),
+        )
+    )
+
+
+def test_openai_parser_unlisted_unit_stays_new(
+    unique_local_group_id: UUID4, seeded_units: dict[str, IngredientUnitOut], monkeypatch: pytest.MonkeyPatch
+):
+    """
+    "8 cardamom pods" was saved as 8 pounds and "Squirt of olive oil" as a quart: the model named
+    the unit correctly, and the fuzzy match overruled it. Now the unit comes back unmatched under
+    the model's name, to be created, and a listed unit in another spelling still links.
+    """
+
+    _mock_openai(
+        monkeypatch,
+        [
+            OpenAIIngredient(quantity=8, unit="pod", food="cardamom", note=None),
+            OpenAIIngredient(quantity=1, unit="squirt", food="olive oil", note=None),
+            OpenAIIngredient(quantity=2, unit="cups", food="sugar", note=None),
+            OpenAIIngredient(quantity=3, unit="Tbsp.", food="butter", note=None),
+        ],
+    )
+
+    with session_context() as session:
+        parser = get_parser(RegisteredParser.openai, unique_local_group_id, session, get_locale_provider())
+        parsed = asyncio.run(parser.parse(["8 cardamom pods", "Squirt of olive oil", "2 cups sugar", "3 Tbsp. butter"]))
+
+    cardamom, oil, sugar, butter = (p.ingredient for p in parsed)
+    for ingredient, name in [(cardamom, "pod"), (oil, "squirt")]:
+        assert ingredient.unit is not None and not isinstance(ingredient.unit, IngredientUnitOut)
+        assert ingredient.unit.name == name
+    assert isinstance(sugar.unit, IngredientUnitOut) and sugar.unit.id == seeded_units["cup"].id
+    assert isinstance(butter.unit, IngredientUnitOut) and butter.unit.id == seeded_units["tablespoon"].id
+
+
+def test_nlp_parser_still_fuzzy_matches_units(unique_local_group_id: UUID4, seeded_units: dict[str, IngredientUnitOut]):
+    """The NLP parser passes raw text, so it keeps fuzzy matching: unchanged by the AI parser's exact rule"""
+
+    with session_context() as session:
+        parser = get_parser(RegisteredParser.nlp, unique_local_group_id, session, get_locale_provider())
+        assert parser.fuzzy_unit_match is True
+
+        pod = _parse_with_unit(parser, "pod", "cardamom").ingredient.unit
+        squirt = _parse_with_unit(parser, "squirt", "olive oil").ingredient.unit
+        assert parser.data_matcher.find_unit_match("tablespoonz") == seeded_units["tablespoon"]
+
+    assert isinstance(pod, IngredientUnitOut) and pod.id == seeded_units["pound"].id
+    assert isinstance(squirt, IngredientUnitOut) and squirt.id == seeded_units["quart"].id
