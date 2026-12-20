@@ -84,3 +84,11 @@ def test_nothing_displayed_reports_every_word():
 def test_a_different_unit_does_not_show_the_word(word: str, displayed: str):
     # the AI parser once saved "8 cardamom pods" as 8 pounds and "squirt" as a quart
     assert missing_words(f"8 {word}", [displayed]) == [word]
+
+
+def test_short_words_must_match_exactly():
+    # one changed letter makes a different short word, so it is reported
+    assert missing_words("2 limes", ["lima bean"]) == ["limes"]
+    assert missing_words("1 pod", ["pot"]) == ["pod"]
+    # a typo in a five- or six-letter word still isn't
+    assert missing_words("1 tbsp cocao powder", ["cocoa", "powder", "tablespoon"]) == []

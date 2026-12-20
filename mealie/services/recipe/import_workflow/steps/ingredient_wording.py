@@ -12,6 +12,10 @@ import re
 import unicodedata
 from collections.abc import Iterable
 
+EXACT_WORD = 4
+"""Words of at most this many letters must match exactly (or as a singular): one letter changes a
+short word into another ("pod" and "pot", "lime" and "lima")"""
+
 SHORT_WORD = 6
 """Words this close count as the same, so typo fixes and spelling variants aren't reported: one
 edit apart when the shorter word has at most this many letters, two when it has more. A
@@ -81,7 +85,8 @@ def _edit_distance(a: str, b: str) -> int:
 def _is_close(a: str, b: str) -> bool:
     """Whether two words are a typo or spelling variant apart ("chilli" and "chili")"""
 
-    allowed = 1 if min(len(a), len(b)) <= SHORT_WORD else 2
+    shorter = min(len(a), len(b))
+    allowed = 0 if shorter <= EXACT_WORD else 1 if shorter <= SHORT_WORD else 2
     return abs(len(a) - len(b)) <= allowed and _edit_distance(a, b) <= allowed
 
 
