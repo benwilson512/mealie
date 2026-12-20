@@ -35,6 +35,18 @@ class OpenAIParser(ABCIngredientParser):
 
         return False
 
+    @property
+    def fuzzy_unit_match(self) -> bool:
+        """
+        The same for units: the model sees the units list, and a unit it names that isn't listed
+        ("pod", "squirt") is a unit of its own. A fuzzy match would read "8 cardamom pods" as
+        8 pounds and "a squirt of oil" as a quart, so only an exact name, plural name,
+        abbreviation or alias match links (or the singular of one, as "cups" finds "cup"),
+        and anything else becomes a new unit.
+        """
+
+        return False
+
     def _calculate_qty_conf(self, original_text: str, parsed_qty: float | None) -> float:
         """Compares the extracted quantity to a brute-force parsed quantity."""
 

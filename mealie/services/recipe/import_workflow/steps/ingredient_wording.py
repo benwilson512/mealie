@@ -11,10 +11,15 @@ will display, so the caller can add them back to the note.
 import re
 import unicodedata
 from collections.abc import Iterable
-from difflib import SequenceMatcher
 
-SIMILARITY = 0.8
-"""Words this close count as the same, so typo fixes and spelling variants aren't reported"""
+EXACT_WORD = 4
+"""Words of at most this many letters must match exactly (or as a singular): one letter changes a
+short word into another ("pod" and "pot", "lime" and "lima")"""
+
+SHORT_WORD = 6
+"""Words this close count as the same, so typo fixes and spelling variants aren't reported: one
+edit apart when the shorter word has at most this many letters, two when it has more. A
+similarity ratio was too loose for short words: "pods" against "pounds" scored 0.8."""
 
 MIN_LENGTH = 3
 """Shorter words ("a", "of", "oz", "de") are ignored: they are almost never what a line is about"""
@@ -60,6 +65,31 @@ def _forms(word: str) -> set[str]:
     return forms
 
 
+def _edit_distance(a: str, b: str) -> int:
+    """Optimal string alignment distance: insertions, deletions, substitutions and swaps of two
+    adjacent letters ("cocao" for "cocoa") each count one"""
+
+    previous2: list[int] = []
+    previous = list(range(len(b) + 1))
+    for i in range(1, len(a) + 1):
+        current = [i] + [0] * len(b)
+        for j in range(1, len(b) + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            current[j] = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost)
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                current[j] = min(current[j], previous2[j - 2] + 1)
+        previous2, previous = previous, current
+    return previous[len(b)]
+
+
+def _is_close(a: str, b: str) -> bool:
+    """Whether two words are a typo or spelling variant apart ("chilli" and "chili")"""
+
+    shorter = min(len(a), len(b))
+    allowed = 0 if shorter <= EXACT_WORD else 1 if shorter <= SHORT_WORD else 2
+    return abs(len(a) - len(b)) <= allowed and _edit_distance(a, b) <= allowed
+
+
 def _is_abbreviation_of(short: str, word: str) -> bool:
     """'tbsp' of 'tablespoon', 'pkg' of 'package': the same first letter, then the rest in order.
 
@@ -83,7 +113,8 @@ def missing_words(original: str, displayed: Iterable[str | None]) -> list[str]:
     """The words of `original`, as written and in order, that `displayed` doesn't show.
 
     Numbers, short words, quantity words and a few function words are never reported. A word counts
-    as shown when it is close to a displayed word, either one's singular, or is its abbreviation.
+    as shown when it, or its singular, is within an edit or two of a displayed word or that word's
+    singular (`_is_close`), or is its abbreviation.
     """
 
     shown: set[str] = set()
@@ -103,9 +134,7 @@ def missing_words(original: str, displayed: Iterable[str | None]) -> list[str]:
             continue
 
         if any(
-            form == candidate
-            or SequenceMatcher(None, form, candidate).ratio() >= SIMILARITY
-            or _is_abbreviation_of(form, candidate)
+            form == candidate or _is_close(form, candidate) or _is_abbreviation_of(form, candidate)
             for form in _forms(folded)
             for candidate in shown
         ):

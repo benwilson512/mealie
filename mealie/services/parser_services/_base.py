@@ -33,6 +33,33 @@ def expand_unit_letter(unit_name: str) -> str:
     return names[0] if names else unit_name
 
 
+def unit_singulars(unit_name: str) -> list[str]:
+    """
+    A normalized unit name and the singulars its last word could have, in order: as written,
+    then without "s", without "es", "ies" as "y" and "ves" as "f" ("pinches" gives "pinch").
+
+    A unit created from a parse has no plural name, so "cups" must still find "cup" when only the
+    singular is stored. A candidate shorter than two letters is left out: "cs" must not become "c".
+    """
+
+    collapsed = " ".join(unit_name.split())
+    candidates = [unit_name, collapsed]
+
+    head, _, last = collapsed.rpartition(" ")
+    if last.endswith("s") and not last.endswith("ss"):
+        prefix = f"{head} " if head else ""
+        singulars = [last[:-1]]
+        if last.endswith("es"):
+            singulars.append(last[:-2])
+        if last.endswith("ies"):
+            singulars.append(last[:-3] + "y")
+        if last.endswith("ves"):
+            singulars.append(last[:-3] + "f")
+        candidates += [prefix + singular for singular in singulars if len(singular) >= 2]
+
+    return list(dict.fromkeys(candidates))
+
+
 class DataMatcher:
     def __init__(
         self,
@@ -134,7 +161,9 @@ class DataMatcher:
             fuzzy_match_threshold=self._food_fuzzy_match_threshold,
         )
 
-    def find_unit_match(self, unit: IngredientUnitOut | IngredientUnitCreate | str) -> IngredientUnitOut | None:
+    def find_unit_match(
+        self, unit: IngredientUnitOut | IngredientUnitCreate | str, *, fuzzy: bool = True
+    ) -> IngredientUnitOut | None:
         if isinstance(unit, IngredientUnitOut):
             return unit
 
@@ -147,6 +176,14 @@ class DataMatcher:
             return None
 
         match_value = IngredientUnitModel.normalize(unit_name)
+        if not fuzzy:
+            # an exact name, plural name, abbreviation or alias, or the singular of one; never a
+            # near spelling: "pod" scores above the cutoff against "pound"
+            for candidate in unit_singulars(match_value):
+                if unit_match := self.units_by_alias.get(candidate):
+                    return unit_match
+            return None
+
         return self.find_match(
             match_value,
             store_map=self.units_by_alias,
@@ -189,6 +226,12 @@ class ABCIngredientParser(ABC):
 
         return True
 
+    @property
+    def fuzzy_unit_match(self) -> bool:
+        """Whether a parsed unit may resolve to an existing unit by fuzzy match, not only exactly"""
+
+        return True
+
     @abstractmethod
     async def parse_one(self, ingredient_string: str) -> ParsedIngredient: ...
 
@@ -204,7 +247,9 @@ class ABCIngredientParser(ABC):
         ):
             ingredient.ingredient.food = food_match
 
-        if ingredient.ingredient.unit and (unit_match := self.data_matcher.find_unit_match(ingredient.ingredient.unit)):
+        if ingredient.ingredient.unit and (
+            unit_match := self.data_matcher.find_unit_match(ingredient.ingredient.unit, fuzzy=self.fuzzy_unit_match)
+        ):
             ingredient.ingredient.unit = unit_match
         elif ingredient.ingredient.unit:
             # an unmatched "t" or "T" is created under its full name, never as the letter
